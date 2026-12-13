@@ -1,0 +1,53 @@
+services:
+  - type: web
+    name: cinemyshow-3d-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4000"
+      - key: CORS_ORIGINS
+        value: https://moviebookingapp3d.web.app,https://moviebookingapp3d.firebaseapp.com
+      - key: ADMIN_PIN
+        sync: false
+      - key: AUTH_ADMIN_EMAILS
+        sync: false
+      - key: REQUIRE_VERIFIED_AUTH
+        value: "false"
+      - key: SERPAPI_KEY
+        sync: false
+      - key: TMDB_ACCESS_TOKEN
+        sync: false
+      - key: TMDB_API_KEY
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: moviebookingapp3d
+      - key: FIREBASE_API_KEY
+        sync: false
+      - key: FIREBASE_AUTH_DOMAIN
+        value: moviebookingapp3d.firebaseapp.com
+      - key: FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: FIREBASE_APP_ID
+        sync: false
+      - key: FIREBASE_BACKEND_EMAIL
+        sync: false
+      - key: FIREBASE_BACKEND_PASSWORD
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: CineMyShow 3D <tickets@cinemyshow.app>

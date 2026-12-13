@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+*.local
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+server/*ServiceAccount*.json
+server/firebase*.json
+
+# SQLite DB & cache files
+server/cinema.db
+server/cinema.db-shm
+server/cinema.db-wal
+server/cache/*.json
+
+# Logs & OS & IDE cache files
+*.log
+.DS_Store
+Thumbs.db
+.firebase/
+.vscode/

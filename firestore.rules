@@ -1,0 +1,435 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Architecture Note:
+// This Cloud Firestore (Standard Edition) database supports:
+//   1) The server-side Node.js backend signed in via Firebase Email/Password
+//      authentication as `service-api@cinemyshow.local` (`isBackendService()`).
+//   2) Direct browser access from the Firebase Hosting web app
+//      (`https://moviebookingapp3d.web.app`) via the Modular Firebase JS SDK
+//      (`firebase/firestore`), authenticated via Firebase Auth (Google,
+//      Email/Password, or Anonymous Auth for guest/demo browsing).
+//
+// Collection: theaters
+// Document ID: {theaterId} (e.g., "pvr-palladium-mum")
+// Fields:
+//   - id: string (required, 1..100 chars, immutable, == theaterId)
+//   - city: string (required, 1..80 chars)
+//   - chain: string (required, 1..80 chars)
+//   - name: string (required, 1..150 chars)
+//   - location: string (required, 1..200 chars)
+//   - distance: string (required, 1..40 chars)
+//   - amenities: list<string> (required, 0..20 items)
+//
+// Collection: showtimes
+// Document ID: {showtimeId} (sanitized "{theaterId}-{dateId}-{movieId}-{time}")
+// Fields:
+//   - id: string (required, 1..200 chars, immutable)
+//   - theater_id: string (required, 1..100 chars)
+//   - auditorium_id: string (required, 1..50 chars)
+//   - movie_id: string (required, 1..100 chars)
+//   - movie_title: string (required, 1..200 chars)
+//   - format_3d: string (required, 1..50 chars)
+//   - language: string (required, 1..50 chars)
+//   - show_date: string (required, "Today" or "Tomorrow")
+//   - show_time: string (required, 1..30 chars)
+//
+// Collection: booked_seats
+// Document ID: {seatKey} (sanitized "{showtime_id}__{seat_label}")
+// Fields:
+//   - showtime_id: string (required, 1..200 chars, immutable)
+//   - seat_label: string (required, 1..16 chars, immutable)
+//   - user_email: string (required, valid email, <= 254 chars, immutable)
+//   - booking_code: string (required, 1..64 chars, immutable)
+//   - created_at: number (optional, >= 0, immutable) - epoch ms timestamp
+//   - owner_uid: string (optional in schema for legacy/backend docs; REQUIRED
+//     on web-client create and must equal request.auth.uid, immutable)
+//
+// Collection: bookings
+// Document ID: {bookingId} (confirmationCode, e.g. "CMS-A1B2C3")
+// Fields (contains PII: userEmail, qrPayload, paymentMethod):
+//   - bookingId: string (required, 1..64 chars, immutable, == bookingId)
+//   - confirmationCode: string (required, 1..64 chars, immutable, == bookingId)
+//   - qrPayload: string (required, 1..4000 chars)
+//   - userEmail: string (required, valid email, <= 254 chars, immutable)
+//   - ownerUid: string (optional in schema for legacy/backend docs; REQUIRED
+//     on web-client create and must equal request.auth.uid, immutable)
+//   - theater: map (required, max 20 keys)
+//   - auditorium: map (required, max 25 keys)
+//   - movie: map (required, max 50 keys)
+//   - showtime: string (required, 1..60 chars)
+//   - dateId: string (required, 1..40 chars)
+//   - dateLabel: string (required, 1..60 chars)
+//   - showKey: string (required, 1..250 chars)
+//   - seats: list<map> (required, 1..20 items)
+//   - total: number (required, 0..1000000)
+//   - discount: number (required, 0..1000000)
+//   - promoCode: string or null (required key, 1..40 chars if non-null)
+//   - paymentMethod: string (required, 1..40 chars)
+//   - hasSnacks: bool (required)
+//   - createdAt: number (required, >= 0, immutable) - epoch ms timestamp
+//
+// Collection: held_seats
+// Document ID: {seatKey} (sanitized "{showtime_id}__{seat_label}")
+// Fields:
+//   - showtime_id: string (required, 1..200 chars, immutable)
+//   - seat_label: string (required, 1..16 chars, immutable)
+//   - session_id: string (required, 1..120 chars)
+//   - user_email: string (required, valid email, <= 254 chars)
+//   - locked_until: number (required, >= 0; for web writes <= request.time + 1h)
+//   - updated_at: number (required, >= 0) - epoch ms timestamp
+//   - owner_uid: string (optional in schema for legacy/backend docs; REQUIRED
+//     on web-client create/update and must equal request.auth.uid)
+//
+// Collection: admin_config
+// Document ID: {configId} (e.g., "pricing")
+// Fields:
+//   - tierPrices: map (optional, keys only ['front', 'standard', 'prime', 'vip'],
+//     each value > 0 and <= 100000)
+//   - updatedAt: number (optional, >= 0) - epoch ms timestamp
+//   - updatedBy: string (optional, 1..254 chars)
+//   - updatedByUid: string (optional, 1..128 chars; if present on web write, == request.auth.uid)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request carries valid Firebase Auth credentials
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the request comes from the dedicated Node.js backend service identity
+    function isBackendService() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email != null &&
+        request.auth.token.email == 'service-api@cinemyshow.local';
+    }
+
+    // Check if the authenticated user signed in with a non-anonymous provider
+    function isNonAnonymousUser() {
+      return isAuthenticated() &&
+        'firebase' in request.auth.token &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    // Safely extract authenticated user's email (empty string if absent)
+    function authEmail() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email
+        : '';
+    }
+
+    // Check if the authenticated user owns the specified userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function validStringLength(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate email format and RFC max length
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate list type and size bounds
+    function isValidList(listVal, minSize, maxSize) {
+      return listVal is list &&
+        listVal.size() >= minSize &&
+        listVal.size() <= maxSize;
+    }
+
+    // Validate map type and key count bounds
+    function isValidMap(mapVal, maxKeys) {
+      return mapVal is map && mapVal.size() <= maxKeys;
+    }
+
+    // Validate non-negative numeric value
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    // Validate numeric value within inclusive range
+    function isBoundedNumber(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    // Validate strictly positive numeric value within a sane upper bound
+    function isPositiveBoundedPrice(val) {
+      return (val is int || val is float) && val > 0 && val <= 100000;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used on Create and Update)
+    // ===============================================================
+
+    function isValidTheater(data, theaterId) {
+      return data.keys().hasAll(['id', 'city', 'chain', 'name', 'location', 'distance', 'amenities']) &&
+        data.keys().hasOnly(['id', 'city', 'chain', 'name', 'location', 'distance', 'amenities']) &&
+        validStringLength(data.id, 1, 100) &&
+        data.id == theaterId &&
+        validStringLength(data.city, 1, 80) &&
+        validStringLength(data.chain, 1, 80) &&
+        validStringLength(data.name, 1, 150) &&
+        validStringLength(data.location, 1, 200) &&
+        validStringLength(data.distance, 1, 40) &&
+        isValidList(data.amenities, 0, 20) &&
+        (data.amenities.size() == 0 || validStringLength(data.amenities[0], 1, 80));
+    }
+
+    function isValidShowtime(data) {
+      return data.keys().hasAll([
+          'id', 'theater_id', 'auditorium_id', 'movie_id',
+          'movie_title', 'format_3d', 'language', 'show_date', 'show_time'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'theater_id', 'auditorium_id', 'movie_id',
+          'movie_title', 'format_3d', 'language', 'show_date', 'show_time'
+        ]) &&
+        validStringLength(data.id, 1, 200) &&
+        validStringLength(data.theater_id, 1, 100) &&
+        validStringLength(data.auditorium_id, 1, 50) &&
+        validStringLength(data.movie_id, 1, 100) &&
+        validStringLength(data.movie_title, 1, 200) &&
+        validStringLength(data.format_3d, 1, 50) &&
+        validStringLength(data.language, 1, 50) &&
+        data.show_date in ['Today', 'Tomorrow'] &&
+        validStringLength(data.show_time, 1, 30);
+    }
+
+    function isValidBookedSeat(data) {
+      return data.keys().hasAll(['showtime_id', 'seat_label', 'user_email', 'booking_code']) &&
+        data.keys().hasOnly(['showtime_id', 'seat_label', 'user_email', 'booking_code', 'created_at', 'owner_uid']) &&
+        validStringLength(data.showtime_id, 1, 200) &&
+        validStringLength(data.seat_label, 1, 16) &&
+        isValidEmail(data.user_email) &&
+        validStringLength(data.booking_code, 1, 64) &&
+        (!('created_at' in data) || isNonNegativeNumber(data.created_at)) &&
+        (!('owner_uid' in data) || validStringLength(data.owner_uid, 1, 128));
+    }
+
+    function isValidBooking(data, bookingDocId) {
+      return data.keys().hasAll([
+          'bookingId', 'confirmationCode', 'qrPayload', 'userEmail',
+          'theater', 'auditorium', 'movie', 'showtime', 'dateId',
+          'dateLabel', 'showKey', 'seats', 'total', 'discount',
+          'promoCode', 'paymentMethod', 'hasSnacks', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bookingId', 'confirmationCode', 'qrPayload', 'userEmail',
+          'ownerUid', 'theater', 'auditorium', 'movie', 'showtime',
+          'dateId', 'dateLabel', 'showKey', 'seats', 'total', 'discount',
+          'promoCode', 'paymentMethod', 'hasSnacks', 'createdAt'
+        ]) &&
+        validStringLength(data.bookingId, 1, 64) &&
+        validStringLength(data.confirmationCode, 1, 64) &&
+        data.bookingId == bookingDocId &&
+        data.confirmationCode == bookingDocId &&
+        validStringLength(data.qrPayload, 1, 4000) &&
+        isValidEmail(data.userEmail) &&
+        (!('ownerUid' in data) || validStringLength(data.ownerUid, 1, 128)) &&
+        isValidMap(data.theater, 20) &&
+        isValidMap(data.auditorium, 25) &&
+        isValidMap(data.movie, 50) &&
+        validStringLength(data.showtime, 1, 60) &&
+        validStringLength(data.dateId, 1, 40) &&
+        validStringLength(data.dateLabel, 1, 60) &&
+        validStringLength(data.showKey, 1, 250) &&
+        isValidList(data.seats, 1, 20) &&
+        data.seats[0] is map &&
+        isBoundedNumber(data.total, 0, 1000000) &&
+        isBoundedNumber(data.discount, 0, 1000000) &&
+        (data.promoCode == null || validStringLength(data.promoCode, 1, 40)) &&
+        validStringLength(data.paymentMethod, 1, 40) &&
+        data.hasSnacks is bool &&
+        isNonNegativeNumber(data.createdAt);
+    }
+
+    function isValidHeldSeat(data) {
+      return data.keys().hasAll([
+          'showtime_id', 'seat_label', 'session_id',
+          'user_email', 'locked_until', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'showtime_id', 'seat_label', 'session_id',
+          'user_email', 'locked_until', 'updated_at', 'owner_uid'
+        ]) &&
+        validStringLength(data.showtime_id, 1, 200) &&
+        validStringLength(data.seat_label, 1, 16) &&
+        validStringLength(data.session_id, 1, 120) &&
+        isValidEmail(data.user_email) &&
+        isNonNegativeNumber(data.locked_until) &&
+        isNonNegativeNumber(data.updated_at) &&
+        (!('owner_uid' in data) || validStringLength(data.owner_uid, 1, 128));
+    }
+
+    function isValidAdminConfig(data) {
+      return data.keys().hasOnly(['tierPrices', 'updatedAt', 'updatedBy', 'updatedByUid']) &&
+        (!('tierPrices' in data) || (
+          data.tierPrices is map &&
+          data.tierPrices.keys().hasOnly(['front', 'standard', 'prime', 'vip']) &&
+          (!('front' in data.tierPrices) || isPositiveBoundedPrice(data.tierPrices.front)) &&
+          (!('standard' in data.tierPrices) || isPositiveBoundedPrice(data.tierPrices.standard)) &&
+          (!('prime' in data.tierPrices) || isPositiveBoundedPrice(data.tierPrices.prime)) &&
+          (!('vip' in data.tierPrices) || isPositiveBoundedPrice(data.tierPrices.vip))
+        )) &&
+        (!('updatedAt' in data) || isNonNegativeNumber(data.updatedAt)) &&
+        (!('updatedBy' in data) || validStringLength(data.updatedBy, 1, 254)) &&
+        (!('updatedByUid' in data) || validStringLength(data.updatedByUid, 1, 128));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Theater catalog: readable by authenticated users; writable only by Node.js backend service
+    match /theaters/{theaterId} {
+      allow read: if isAuthenticated();
+      allow create: if isBackendService() &&
+        isValidTheater(request.resource.data, theaterId);
+      allow update: if isBackendService() &&
+        isValidTheater(request.resource.data, theaterId) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if false;
+    }
+
+    // Showtime catalog: readable by authenticated users; writable only by Node.js backend service
+    match /showtimes/{showtimeId} {
+      allow read: if isAuthenticated();
+      allow create: if isBackendService() &&
+        isValidShowtime(request.resource.data);
+      allow update: if isBackendService() &&
+        isValidShowtime(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if false;
+    }
+
+    // Seat locks: readable by authenticated users (3D seat availability); immutable once created;
+    // web clients must stamp owner_uid == request.auth.uid on create; deletable by backend or owner
+    match /booked_seats/{seatKey} {
+      allow read: if isAuthenticated();
+      allow create: if isValidBookedSeat(request.resource.data) && (
+        isBackendService() || (
+          isAuthenticated() &&
+          'owner_uid' in request.resource.data &&
+          isOwner(request.resource.data.owner_uid)
+        )
+      );
+      allow update: if false;
+      allow delete: if isBackendService() || (
+        isAuthenticated() && (
+          ('owner_uid' in resource.data && isOwner(resource.data.owner_uid)) ||
+          (isNonAnonymousUser() && authEmail() != '' && resource.data.user_email.lower() == authEmail().lower())
+        )
+      );
+    }
+
+    // Booking records:
+    // - get: any authenticated user may look up an exact bookingId (for QR pass verification & tx existence checks)
+    // - list: restricted to backend service or queries scoped to the caller's own ownerUid / email
+    // - create: backend service (no ownerUid needed) or authenticated web user with ownerUid == request.auth.uid
+    // - update: immutable (false)
+    // - delete: backend service or document owner (by ownerUid or verified token email)
+    match /bookings/{bookingId} {
+      allow get: if isAuthenticated();
+      allow list: if isBackendService() || (
+        isAuthenticated() && (
+          resource.data.ownerUid == request.auth.uid ||
+          ('email' in request.auth.token &&
+           request.auth.token.email != null &&
+           resource.data.userEmail == request.auth.token.email)
+        )
+      );
+      allow create: if isValidBooking(request.resource.data, bookingId) && (
+        isBackendService() || (
+          isAuthenticated() &&
+          'ownerUid' in request.resource.data &&
+          isOwner(request.resource.data.ownerUid)
+        )
+      );
+      allow update: if false;
+      allow delete: if isBackendService() || (
+        isAuthenticated() && (
+          ('ownerUid' in resource.data && isOwner(resource.data.ownerUid)) ||
+          (isNonAnonymousUser() && authEmail() != '' && resource.data.userEmail.lower() == authEmail().lower())
+        )
+      );
+    }
+
+    // Ephemeral seat holds: readable by authenticated users;
+    // web creates/updates require owner_uid == request.auth.uid and bounded lock expiry (<= 1h);
+    // updates/deletes on existing holds are restricted to backend, current owner_uid, or expired holds
+    match /held_seats/{seatKey} {
+      allow read: if isAuthenticated();
+      allow create: if isValidHeldSeat(request.resource.data) && (
+        isBackendService() || (
+          isAuthenticated() &&
+          'owner_uid' in request.resource.data &&
+          isOwner(request.resource.data.owner_uid) &&
+          request.resource.data.locked_until <= request.time.toMillis() + 3600000
+        )
+      );
+      allow update: if isValidHeldSeat(request.resource.data) &&
+        areImmutableFieldsUnchanged(['showtime_id', 'seat_label']) && (
+        isBackendService() || (
+          isAuthenticated() &&
+          'owner_uid' in request.resource.data &&
+          isOwner(request.resource.data.owner_uid) &&
+          request.resource.data.locked_until <= request.time.toMillis() + 3600000 && (
+            ('owner_uid' in resource.data && isOwner(resource.data.owner_uid)) ||
+            resource.data.locked_until < request.time.toMillis()
+          )
+        )
+      );
+      allow delete: if isBackendService() || (
+        isAuthenticated() && (
+          ('owner_uid' in resource.data && isOwner(resource.data.owner_uid)) ||
+          resource.data.locked_until < request.time.toMillis()
+        )
+      );
+    }
+
+    // Dynamic admin configuration (e.g., pricing tiers): readable by authenticated users;
+    // creatable/updatable by backend service or non-anonymous Firebase users with strict schema validation
+    match /admin_config/{configId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidAdminConfig(request.resource.data) && (
+        isBackendService() || (
+          isNonAnonymousUser() &&
+          (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid == request.auth.uid)
+        )
+      );
+      allow update: if isValidAdminConfig(request.resource.data) && (
+        isBackendService() || (
+          isNonAnonymousUser() &&
+          (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid == request.auth.uid)
+        )
+      );
+      allow delete: if isBackendService();
+    }
+
+    // Strict default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
