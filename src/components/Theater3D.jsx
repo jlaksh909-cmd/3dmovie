@@ -543,6 +543,7 @@ export default function Theater3D({
   onStepSeat,
   movie,
   viewMetrics,
+  groupSeatClaims = null,
 }) {
   const containerRef = useRef(null);
   const [houseLights, setHouseLights] = useState(true);
@@ -647,7 +648,17 @@ export default function Theater3D({
     trailerPlaying,
     customVideoUrl,
     seatLook,
+    groupSeatClaims: null,
+    groupClaimsKey: '',
   });
+
+  const groupClaimsKey = useMemo(() => {
+    if (!groupSeatClaims) return '';
+    return Object.entries(groupSeatClaims)
+      .map(([sid, c]) => `${sid}:${c.colorId}`)
+      .sort()
+      .join(',');
+  }, [groupSeatClaims]);
 
   useEffect(() => {
     const selectedIds = new Set(selectedSeats.map((s) => s.id));
@@ -666,6 +677,8 @@ export default function Theater3D({
       trailerPlaying,
       customVideoUrl,
       seatLook,
+      groupSeatClaims,
+      groupClaimsKey,
     };
   }, [
     auditorium,
@@ -681,6 +694,8 @@ export default function Theater3D({
     trailerPlaying,
     customVideoUrl,
     seatLook,
+    groupSeatClaims,
+    groupClaimsKey,
   ]);
 
   useEffect(() => {
@@ -968,9 +983,9 @@ export default function Theater3D({
 
     if (wasClick) {
       const clickedSeat = raycastSeat(e.clientX, e.clientY);
-      if (clickedSeat && !clickedSeat.isOccupied && !clickedSeat.isHeld) {
+      if (clickedSeat && !clickedSeat.isOccupied && (!clickedSeat.isHeld || stateRef.current.groupSeatClaims?.[clickedSeat.id])) {
         onClickSeat3D(clickedSeat, {
-          forceMulti: stateRef.current.cameraMode === '2d',
+          forceMulti: stateRef.current.cameraMode === '2d' || Boolean(stateRef.current.groupSeatClaims),
         });
       }
     }
@@ -2061,7 +2076,7 @@ export default function Theater3D({
         }
       }
 
-      const visualKey = `${st.viewMode}|${st.hoveredId || ''}|${st.activeSeat?.id || ''}|${st.selectedKey}|${lastOccupiedKey}|${lastHeldKey}`;
+      const visualKey = `${st.viewMode}|${st.hoveredId || ''}|${st.activeSeat?.id || ''}|${st.selectedKey}|${st.groupClaimsKey || ''}|${lastOccupiedKey}|${lastHeldKey}`;
       if (visualKey !== lastVisualKey && seatInstances) {
         lastVisualKey = visualKey;
         const { cushionInst, backrestInst, headrestInst, footrestInst, podConsoleInst, entries } =
@@ -2071,6 +2086,7 @@ export default function Theater3D({
           const isHovered = st.viewMode === 'hall' && st.hoveredId === sv.id;
           const isFocused = st.activeSeat?.id === sv.id;
           const isSelected = st.selectedIds.has(sv.id);
+          const groupClaim = st.groupSeatClaims?.[sv.id];
 
           let hex = sv.tierColor;
           let sScale = 1.0;
@@ -2078,6 +2094,9 @@ export default function Theater3D({
             hex = sv.tierColor;
           } else if (sv.isOccupied) {
             hex = '#991b1b';
+          } else if (groupClaim) {
+            hex = groupClaim.colorHex;
+            sScale = groupClaim.isMine ? 1.05 : 1.02;
           } else if (isHovered && !sv.isHeld) {
             hex = '#f4c25b';
             sScale = 1.05;
@@ -2721,6 +2740,14 @@ export default function Theater3D({
           </div>
           {pointerSeat.isOccupied ? (
             <div className="tooltip-occupied">Already Booked • Patron Seated</div>
+          ) : groupSeatClaims?.[pointerSeat.id] ? (
+            <div
+              className="tooltip-verdict"
+              style={{ color: groupSeatClaims[pointerSeat.id].colorHex, fontWeight: 700 }}
+            >
+              ● Claimed by {groupSeatClaims[pointerSeat.id].participantName}
+              {groupSeatClaims[pointerSeat.id].isMine ? ' (Tap to unclaim)' : ''}
+            </div>
           ) : pointerSeat.isHeld ? (
             <div className="tooltip-occupied">Temporarily Held • Locked by Another Viewer</div>
           ) : (
@@ -2796,24 +2823,41 @@ export default function Theater3D({
                 <span className="minimap-row-label">{row.label}</span>
                 <div className="minimap-seats">
                   {row.seats.map((s) => {
-                    const isPicked = selectedSet.has(s.id);
+                    const claim = groupSeatClaims?.[s.id];
+                    const isPicked = selectedSet.has(s.id) || Boolean(claim?.isMine);
                     const isFocused = activeSeat?.id === s.id;
+                    const claimedByOther = Boolean(claim && !claim.isMine);
                     return (
                       <button
                         key={s.id}
                         type="button"
-                        disabled={s.isOccupied || s.isHeld}
+                        disabled={s.isOccupied || (s.isHeld && !claim) || claimedByOther}
                         className={`minimap-dot tier-${s.tier} ${
                           s.isOccupied ? 'occupied' : ''
-                        } ${s.isHeld ? 'held' : ''} ${s.isAccessible ? 'accessible' : ''} ${
+                        } ${s.isHeld && !claim ? 'held' : ''} ${s.isAccessible ? 'accessible' : ''} ${
                           s.isBest3DZone ? 'best-3d-zone' : ''
                         } ${isPicked ? 'picked' : ''} ${isFocused ? 'focused' : ''} ${
                           s.isCouplePod ? 'pod' : ''
                         } ${s.hasAisleLeft ? 'aisle-gap' : ''}`}
+                        style={
+                          claim
+                            ? {
+                                backgroundColor: claim.colorHex,
+                                borderColor: '#fff',
+                                boxShadow: `0 0 8px ${claim.colorHex}`,
+                              }
+                            : undefined
+                        }
                         title={`Row ${s.row} Seat ${s.number} (${s.id}) • ${
                           s.isAccessible ? 'Wheelchair Accessible' : TIER_META[s.tier]?.label || 'Standard'
                         } • ${formatINR(s.price)}${
-                          s.isOccupied ? ' (Booked)' : s.isHeld ? ' (Held)' : ''
+                          claim
+                            ? ` (Claimed by ${claim.participantName})`
+                            : s.isOccupied
+                              ? ' (Booked)'
+                              : s.isHeld
+                                ? ' (Held)'
+                                : ''
                         }`}
                         onClick={() => {
                           onClickSeat3D(s);

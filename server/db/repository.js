@@ -127,6 +127,38 @@ export function initNormalizedSqliteSchema(db) {
       has_snacks INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS group_rooms (
+      id TEXT PRIMARY KEY,
+      room_code TEXT UNIQUE NOT NULL,
+      showtime_id TEXT NOT NULL,
+      host_name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'selecting',
+      movie_json TEXT NOT NULL,
+      theater_json TEXT NOT NULL,
+      auditorium_json TEXT NOT NULL,
+      showtime TEXT NOT NULL,
+      date_id TEXT NOT NULL,
+      date_label TEXT NOT NULL,
+      expires_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS group_participants (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      room_code TEXT NOT NULL,
+      participant_name TEXT NOT NULL,
+      user_email TEXT,
+      avatar_color TEXT NOT NULL DEFAULT 'cyan',
+      selected_seats_json TEXT NOT NULL DEFAULT '[]',
+      addons_json TEXT NOT NULL DEFAULT '{}',
+      amount_due REAL NOT NULL DEFAULT 0,
+      payment_status TEXT NOT NULL DEFAULT 'pending',
+      booking_code TEXT,
+      qr_payload TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
 }
 
@@ -260,6 +292,8 @@ export async function createBookingRepository(db) {
     provider: fb ? 'firebase' : supabase ? 'supabase' : 'sqlite',
     firebaseProjectId: fb?.projectId || null,
     firebaseMode: fb?.mode || null,
+    fbClient: fb || null,
+    supabaseClient: supabase || null,
     cities: SEED_CITIES,
 
     async getBookedSeatsMap() {

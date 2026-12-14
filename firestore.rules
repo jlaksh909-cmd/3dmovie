@@ -93,6 +93,40 @@ rules_version = '2';
 //   - updatedBy: string (optional, 1..254 chars)
 //   - updatedByUid: string (optional, 1..128 chars; if present on web write, == request.auth.uid)
 //
+// Collection: group_rooms
+// Document ID: {roomCode} (6..16 chars, == room_code)
+// Fields:
+//   - id: string (required, 1..80 chars, immutable)
+//   - room_code: string (required, 6..16 chars, immutable, == roomCode)
+//   - showtime_id: string (required, 1..250 chars, immutable)
+//   - host_name: string (required, 1..100 chars)
+//   - status: string (required, in ['selecting', 'locked_for_payment', 'completed', 'expired'])
+//   - expires_at: number (>= 0) or null (required key)
+//   - created_at: number (required, >= 0, immutable) - epoch ms timestamp
+//   - movie: map (optional, max 50 keys)
+//   - theater: map (optional, max 20 keys)
+//   - auditorium: map (optional, max 25 keys)
+//   - showtime: string (optional, 0..60 chars)
+//   - date_id: string (optional, 0..40 chars)
+//   - date_label: string (optional, 0..60 chars)
+//
+// Collection: group_participants
+// Document ID: {participantId} (1..100 chars, == id)
+// Fields:
+//   - id: string (required, 1..100 chars, immutable, == participantId)
+//   - room_id: string (required, 1..80 chars, immutable)
+//   - room_code: string (required, 6..16 chars, immutable)
+//   - participant_name: string (required, 1..100 chars)
+//   - user_email: string (optional/nullable, valid email <= 254 chars)
+//   - avatar_color: string (required, in ['cyan', 'magenta', 'lime', 'amber'])
+//   - selected_seats: list<map|string> (required, 0..20 items)
+//   - addons: map (required, max 20 keys; optional glasses3d 0..50, snacks map max 30 keys)
+//   - amount_due: number (required, 0..1000000)
+//   - payment_status: string (required, in ['pending', 'paid'])
+//   - booking_code: string (1..64 chars) or null (required key)
+//   - qr_payload: string (1..4000 chars) or null (required key)
+//   - created_at: number (required, >= 0, immutable) - epoch ms timestamp
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -297,6 +331,69 @@ service cloud.firestore {
         (!('updatedByUid' in data) || validStringLength(data.updatedByUid, 1, 128));
     }
 
+    function isValidGroupRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'id', 'room_code', 'showtime_id', 'host_name',
+          'status', 'expires_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'room_code', 'showtime_id', 'host_name',
+          'status', 'expires_at', 'created_at',
+          'movie', 'theater', 'auditorium', 'showtime', 'date_id', 'date_label'
+        ]) &&
+        validStringLength(data.id, 1, 80) &&
+        validStringLength(data.room_code, 6, 16) &&
+        data.room_code == roomCode &&
+        validStringLength(data.showtime_id, 1, 250) &&
+        validStringLength(data.host_name, 1, 100) &&
+        data.status in ['selecting', 'locked_for_payment', 'completed', 'expired'] &&
+        (data.expires_at == null || isNonNegativeNumber(data.expires_at)) &&
+        isNonNegativeNumber(data.created_at) &&
+        (!('movie' in data) || isValidMap(data.movie, 50)) &&
+        (!('theater' in data) || isValidMap(data.theater, 20)) &&
+        (!('auditorium' in data) || isValidMap(data.auditorium, 25)) &&
+        (!('showtime' in data) || validStringLength(data.showtime, 0, 60)) &&
+        (!('date_id' in data) || validStringLength(data.date_id, 0, 40)) &&
+        (!('date_label' in data) || validStringLength(data.date_label, 0, 60));
+    }
+
+    function isValidGroupRoomStatusTransition(prevStatus, nextStatus) {
+      return prevStatus == nextStatus ||
+        prevStatus in ['selecting', 'locked_for_payment'];
+    }
+
+    function isValidGroupParticipant(data, participantId) {
+      return data.keys().hasAll([
+          'id', 'room_id', 'room_code', 'participant_name',
+          'avatar_color', 'selected_seats', 'addons', 'amount_due',
+          'payment_status', 'booking_code', 'qr_payload', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'room_id', 'room_code', 'participant_name', 'user_email',
+          'avatar_color', 'selected_seats', 'addons', 'amount_due',
+          'payment_status', 'booking_code', 'qr_payload', 'created_at'
+        ]) &&
+        validStringLength(data.id, 1, 100) &&
+        data.id == participantId &&
+        validStringLength(data.room_id, 1, 80) &&
+        validStringLength(data.room_code, 6, 16) &&
+        validStringLength(data.participant_name, 1, 100) &&
+        (!('user_email' in data) || data.user_email == null || isValidEmail(data.user_email)) &&
+        data.avatar_color in ['cyan', 'magenta', 'lime', 'amber'] &&
+        isValidList(data.selected_seats, 0, 20) &&
+        (data.selected_seats.size() == 0 ||
+          isValidMap(data.selected_seats[0], 15) ||
+          validStringLength(data.selected_seats[0], 1, 16)) &&
+        isValidMap(data.addons, 20) &&
+        (!('glasses3d' in data.addons) || isBoundedNumber(data.addons.glasses3d, 0, 50)) &&
+        (!('snacks' in data.addons) || isValidMap(data.addons.snacks, 30)) &&
+        isBoundedNumber(data.amount_due, 0, 1000000) &&
+        data.payment_status in ['pending', 'paid'] &&
+        (data.booking_code == null || validStringLength(data.booking_code, 1, 64)) &&
+        (data.qr_payload == null || validStringLength(data.qr_payload, 1, 4000)) &&
+        isNonNegativeNumber(data.created_at);
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -424,6 +521,33 @@ service cloud.firestore {
           (!('updatedByUid' in request.resource.data) || request.resource.data.updatedByUid == request.auth.uid)
         )
       );
+      allow delete: if isBackendService();
+    }
+
+    // Group live seat rooms: readable by any authenticated user (including anonymous web clients);
+    // all state transitions, seat holds, lock countdowns, and completions are executed atomically
+    // by the Node.js backend service identity (`service-api@cinemyshow.local`).
+    match /group_rooms/{roomCode} {
+      allow read: if isAuthenticated();
+      allow create: if isBackendService() &&
+        isValidGroupRoom(request.resource.data, roomCode);
+      allow update: if isBackendService() &&
+        isValidGroupRoom(request.resource.data, roomCode) &&
+        areImmutableFieldsUnchanged(['id', 'room_code', 'showtime_id', 'created_at']) &&
+        isValidGroupRoomStatusTransition(resource.data.status, request.resource.data.status);
+      allow delete: if isBackendService();
+    }
+
+    // Group room participants & split-payment state: readable by authenticated users;
+    // writable exclusively by the Node.js backend service identity (`service-api@cinemyshow.local`).
+    match /group_participants/{participantId} {
+      allow read: if isAuthenticated();
+      allow create: if isBackendService() &&
+        isValidGroupParticipant(request.resource.data, participantId);
+      allow update: if isBackendService() &&
+        isValidGroupParticipant(request.resource.data, participantId) &&
+        areImmutableFieldsUnchanged(['id', 'room_id', 'room_code', 'created_at']) &&
+        (resource.data.payment_status == 'pending' || request.resource.data.payment_status == 'paid');
       allow delete: if isBackendService();
     }
 

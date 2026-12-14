@@ -15,6 +15,7 @@ import {
   Compass,
   Share2,
   Lock,
+  Users,
 } from 'lucide-react';
 import {
   TIER_META,
@@ -41,6 +42,8 @@ function BookingPanel({
   holdSecondsLeft,
   targetSeatCount = 2,
   onChangeTargetSeatCount,
+  onStartGroupRoom,
+  groupRoomBusy = false,
 }) {
   const [snacksExpanded, setSnacksExpanded] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -470,6 +473,20 @@ function BookingPanel({
             </span>
             {selectedSeats.length > 0 && <ArrowRight size={17} />}
           </button>
+
+          {onStartGroupRoom && (
+            <button
+              type="button"
+              className="stitch-group-room-launch-btn"
+              disabled={groupRoomBusy}
+              onClick={onStartGroupRoom}
+            >
+              <Users size={15} />
+              <span>
+                {groupRoomBusy ? 'Creating Group Room…' : 'Watch With Friends (Split Pay)'}
+              </span>
+            </button>
+          )}
         </section>
       </div>
 

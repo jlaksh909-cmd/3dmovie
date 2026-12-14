@@ -35,6 +35,15 @@ import {
   apiVerifyPaymentAndBook,
   apiImportBooking,
   apiDeleteBooking,
+  apiCreateGroupRoom,
+  apiGetGroupRoom,
+  apiJoinGroupRoom,
+  apiToggleGroupSeat,
+  apiSwapGroupSeat,
+  apiUpdateGroupAddons,
+  apiLockGroupRoom,
+  apiPayGroupShare,
+  subscribeGroupRoomStream,
 } from './utils/api';
 import { parseBookMyShowInput } from '../server/services/bmsImporter';
 import {
@@ -64,6 +73,7 @@ import TicketModal from './components/TicketModal';
 import TicketVerifyModal from './components/TicketVerifyModal';
 import AdminPage from './components/AdminPage';
 import SeatCountModal from './components/SeatCountModal';
+import GroupRoomPanel, { NEON_BADGES } from './components/GroupRoomPanel';
 
 const HOLD_DURATION_SEC = 300; // 5-minute seat hold timer
 
@@ -125,15 +135,40 @@ export default function App() {
   const [pendingCheckoutAfterLogin, setPendingCheckoutAfterLogin] = useState(false);
   const pendingCheckoutRef = useRef(false);
   const [page, setPage] = useState(() => {
-    if (
-      typeof window !== 'undefined' &&
-      (window.location.pathname === '/admin' ||
-        new URLSearchParams(window.location.search).get('admin') === '1')
-    ) {
-      return 'admin';
+    if (typeof window !== 'undefined') {
+      if (
+        window.location.pathname === '/admin' ||
+        new URLSearchParams(window.location.search).get('admin') === '1'
+      ) {
+        return 'admin';
+      }
+      if (/^\/room\/[A-Za-z0-9]{4,12}\/?$/i.test(window.location.pathname)) {
+        return 'theater';
+      }
     }
     return 'listings';
   }); // 'listings' | 'theater' | 'admin'
+  const [activeRoomCode, setActiveRoomCode] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const m = window.location.pathname.match(/^\/room\/([A-Za-z0-9]{4,12})\/?$/i);
+      if (m) return m[1].toUpperCase();
+    }
+    return null;
+  });
+  const [groupRoom, setGroupRoom] = useState(null);
+  const [groupParticipants, setGroupParticipants] = useState([]);
+  const [groupParticipantId, setGroupParticipantId] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const m = window.location.pathname.match(/^\/room\/([A-Za-z0-9]{4,12})\/?$/i);
+      if (m) {
+        return window.sessionStorage.getItem(`cinemyshow_room_pid_${m[1].toUpperCase()}`) || null;
+      }
+    }
+    return null;
+  });
+  const [groupConflictData, setGroupConflictData] = useState(null);
+  const [groupBusyAction, setGroupBusyAction] = useState('');
+  const [groupLiveSync, setGroupLiveSync] = useState(false);
   const [miniMapSignal, setMiniMapSignal] = useState(0);
 
   const [dbConnected, setDbConnected] = useState(false);
@@ -560,13 +595,23 @@ export default function App() {
     const extraBooked = bookedSeatIdsByShow[showKey] || new Set();
     const now = Date.now();
     const activeHolds = (heldSeatsByShow[showKey] || []).filter(
-      (h) => h.sessionId !== holderSessionId && Number(h.lockedUntil || 0) > now
+      (h) =>
+        h.sessionId !== holderSessionId &&
+        (!activeRoomCode || h.sessionId !== `room:${activeRoomCode}`) &&
+        Number(h.lockedUntil || 0) > now
     );
     const heldSet = new Set(activeHolds.map((h) => h.seatId));
 
     return base.map((s) => {
       const booked = s.isOccupied || extraBooked.has(s.id);
-      const held = !booked && (heldSet.has(s.id) || (s.status === 'held' && s.holdSessionId && s.holdSessionId !== holderSessionId && Number(s.lockedUntil || 0) > now));
+      const held =
+        !booked &&
+        (heldSet.has(s.id) ||
+          (s.status === 'held' &&
+            s.holdSessionId &&
+            s.holdSessionId !== holderSessionId &&
+            (!activeRoomCode || s.holdSessionId !== `room:${activeRoomCode}`) &&
+            Number(s.lockedUntil || 0) > now));
       const override = tierPrices?.[s.tier];
       const price = override ? (s.isCouplePod ? override + 60 : override) : s.price;
       return {
@@ -587,6 +632,7 @@ export default function App() {
     bookedSeatIdsByShow,
     heldSeatsByShow,
     holderSessionId,
+    activeRoomCode,
     tierPrices,
     showKey,
   ]);
@@ -675,9 +721,286 @@ export default function App() {
 
   const selectedHoldIdsKey = selectedSeats.map((s) => s.id).join(',');
 
-  // Sync active 5-minute Firestore holds whenever selectedSeats changes
+  // Sync Group Room state when visiting or launching /room/[roomCode]
+  const applyLoadedGroupRoom = useCallback((r, parts) => {
+    if (!r) return;
+    setGroupRoom(r);
+    setGroupParticipants(Array.isArray(parts) ? parts : []);
+    if (r.movie?.id) {
+      setMovies((prev) =>
+        prev.some((m) => m.id === r.movie.id) ? prev : [r.movie, ...prev]
+      );
+      setSelectedMovieId(r.movie.id);
+    }
+    if (r.theater?.id) {
+      setTheaters((prev) =>
+        prev.some((t) => t.id === r.theater.id) ? prev : [r.theater, ...prev]
+      );
+      setSelectedTheaterId(r.theater.id);
+    }
+    if (r.auditorium?.id && AUDITORIUMS[r.auditorium.id]) {
+      setSelectedAuditoriumId(r.auditorium.id);
+    }
+    if (r.date_id) setSelectedDateId(r.date_id);
+    if (r.date_label) setSelectedDateLabel(r.date_label);
+    if (r.showtime) setShowtime(r.showtime);
+  }, []);
+
   useEffect(() => {
-    if (page !== 'theater' || !hasLiveDatabaseSync()) return;
+    if (!activeRoomCode) {
+      setGroupRoom(null);
+      setGroupParticipants([]);
+      setGroupConflictData(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    apiGetGroupRoom(activeRoomCode).then((res) => {
+      if (cancelled) return;
+      if (res?.ok && res.room) {
+        applyLoadedGroupRoom(res.room, res.participants);
+        setPage('theater');
+        setClickBehavior('multi');
+      } else {
+        triggerSeatRuleToast(res?.error || `Room ${activeRoomCode} not found.`);
+      }
+    });
+
+    const unsub = subscribeGroupRoomStream(
+      activeRoomCode,
+      (payload) => {
+        if (cancelled || !payload?.room) return;
+        applyLoadedGroupRoom(payload.room, payload.participants);
+        if (payload.room.status === 'completed' || payload.room.status === 'expired') {
+          syncFromDatabase();
+        }
+      },
+      (live) => {
+        if (!cancelled) setGroupLiveSync(live);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [activeRoomCode, applyLoadedGroupRoom, syncFromDatabase, triggerSeatRuleToast]);
+
+  const currentGroupParticipant = useMemo(
+    () => groupParticipants.find((p) => p.id === groupParticipantId) || null,
+    [groupParticipants, groupParticipantId]
+  );
+
+  const groupSeatClaims = useMemo(() => {
+    if (!activeRoomCode || groupParticipants.length === 0) return null;
+    const map = {};
+    groupParticipants.forEach((p) => {
+      const badge = NEON_BADGES[p.avatar_color] || NEON_BADGES.cyan;
+      (p.selected_seats || []).forEach((s) => {
+        map[s.id] = {
+          participantId: p.id,
+          participantName: p.participant_name,
+          colorId: p.avatar_color,
+          colorHex: badge.hex,
+          isMine: p.id === groupParticipantId,
+        };
+      });
+    });
+    return map;
+  }, [activeRoomCode, groupParticipants, groupParticipantId]);
+
+  const handleStartGroupRoom = async () => {
+    if (groupBusyAction) return;
+    setGroupBusyAction('create');
+    try {
+      const hostName = user?.name && !user.isGuest ? user.name.split(' ')[0] : 'Host';
+      const initialSeats = selectedSeats;
+      await apiReleaseSeatHolds({ showKey, sessionId: holderSessionId }).catch(() => {});
+      const res = await apiCreateGroupRoom({
+        showtimeId: showKey,
+        hostName,
+        userEmail: user?.email || null,
+        movie,
+        theater,
+        auditorium,
+        showtime,
+        dateId: selectedDateId,
+        dateLabel: selectedDateLabel,
+        initialSeats,
+      });
+      if (!res?.ok || !res.room) {
+        triggerSeatRuleToast(res?.error || 'Unable to start group room right now.');
+        return;
+      }
+      const code = res.room.room_code;
+      try {
+        window.sessionStorage.setItem(`cinemyshow_room_pid_${code}`, res.participant.id);
+        window.history.pushState({ roomCode: code }, '', `/room/${code}`);
+      } catch {
+        // ignore history/storage errors
+      }
+      setGroupParticipantId(res.participant.id);
+      applyLoadedGroupRoom(res.room, res.participants);
+      setActiveRoomCode(code);
+      setSelectedSeats([]);
+      setClickBehavior('multi');
+    } finally {
+      setGroupBusyAction('');
+    }
+  };
+
+  const handleJoinGroupRoom = async (nickname) => {
+    if (!activeRoomCode) return;
+    setGroupBusyAction('join');
+    try {
+      const res = await apiJoinGroupRoom(activeRoomCode, {
+        participantName: nickname,
+        userEmail: user?.email || null,
+        participantId: groupParticipantId,
+      });
+      if (!res?.ok) {
+        triggerSeatRuleToast(res?.error || 'Could not join room.');
+        return;
+      }
+      if (res.participant?.id) {
+        try {
+          window.sessionStorage.setItem(`cinemyshow_room_pid_${activeRoomCode}`, res.participant.id);
+        } catch {
+          // ignore
+        }
+        setGroupParticipantId(res.participant.id);
+      }
+      applyLoadedGroupRoom(res.room, res.participants);
+    } finally {
+      setGroupBusyAction('');
+    }
+  };
+
+  const handleLockGroupRoom = async () => {
+    if (!activeRoomCode) return;
+    setGroupBusyAction('lock');
+    setGroupConflictData(null);
+    try {
+      const res = await apiLockGroupRoom(activeRoomCode, {
+        participantId: groupParticipantId,
+      });
+      if (!res?.ok) {
+        if (res?.conflict) {
+          setGroupConflictData(res);
+        }
+        triggerSeatRuleToast(res?.error || 'Could not lock seats.');
+        return;
+      }
+      applyLoadedGroupRoom(res.room, res.participants);
+      syncFromDatabase();
+    } finally {
+      setGroupBusyAction('');
+    }
+  };
+
+  const handleSwapConflictedSeat = async (oldSeatId, newSeat) => {
+    if (!activeRoomCode || !newSeat) return;
+    setGroupBusyAction('swap');
+    try {
+      const res = await apiSwapGroupSeat(activeRoomCode, {
+        participantId: groupParticipantId,
+        oldSeatId,
+        newSeat,
+      });
+      if (!res?.ok) {
+        triggerSeatRuleToast(res?.error || 'Could not swap seat.');
+        return;
+      }
+      applyLoadedGroupRoom(res.room, res.participants);
+      setGroupConflictData((prev) =>
+        prev
+          ? {
+              ...prev,
+              suggestions: (prev.suggestions || []).filter((s) => s.oldSeatId !== oldSeatId),
+            }
+          : null
+      );
+      triggerSeatRuleToast(`Swapped ${oldSeatId} → ${newSeat.id} in Best 3D Viewing Zone!`);
+    } finally {
+      setGroupBusyAction('');
+    }
+  };
+
+  const handleUpdateGroupAddons = async (addons) => {
+    if (!activeRoomCode || !groupParticipantId) return;
+    const res = await apiUpdateGroupAddons(activeRoomCode, {
+      participantId: groupParticipantId,
+      addons,
+    });
+    if (res?.ok) {
+      applyLoadedGroupRoom(res.room, res.participants);
+    } else if (res?.error) {
+      triggerSeatRuleToast(res.error);
+    }
+  };
+
+  const handlePayGroupShare = async (participantId, simulateAll = false) => {
+    if (!activeRoomCode) return;
+    setGroupBusyAction('pay');
+    try {
+      const res = await apiPayGroupShare(activeRoomCode, {
+        participantId,
+        simulateAll,
+        paymentMethod: 'UPI',
+      });
+      if (!res?.ok) {
+        triggerSeatRuleToast(res?.error || 'Payment failed.');
+        return;
+      }
+      applyLoadedGroupRoom(res.room, res.participants);
+      if (res.completed) {
+        syncFromDatabase();
+        const mine = (res.participants || []).find((p) => p.id === groupParticipantId) || res.participants?.[0];
+        if (mine?.booking_code) {
+          handleViewGroupTicketPass(mine, res.room);
+        }
+      }
+    } finally {
+      setGroupBusyAction('');
+    }
+  };
+
+  const handleViewGroupTicketPass = (participant, roomOverride = null) => {
+    const r = roomOverride || groupRoom;
+    if (!r || !participant?.booking_code) return;
+    setConfirmedBooking({
+      bookingId: participant.booking_code,
+      confirmationCode: participant.booking_code,
+      qrPayload: participant.qr_payload,
+      movie: r.movie || movie,
+      theater: r.theater || theater,
+      auditorium: r.auditorium || auditorium,
+      showtime: r.showtime || showtime,
+      dateId: r.date_id || selectedDateId,
+      dateLabel: r.date_label || selectedDateLabel,
+      seats: participant.selected_seats || [],
+      total: Number(participant.amount_due || 0),
+      discount: 0,
+      paymentMethod: `UPI • Group Split (${participant.participant_name})`,
+      createdAt: Date.now(),
+    });
+  };
+
+  const handleExitGroupRoom = () => {
+    setActiveRoomCode(null);
+    setGroupRoom(null);
+    setGroupParticipants([]);
+    setGroupConflictData(null);
+    try {
+      window.history.pushState({ page: 'theater' }, '', '/');
+    } catch {
+      // ignore
+    }
+  };
+
+  // Sync active 5-minute Firestore holds whenever selectedSeats changes (solo mode only)
+  useEffect(() => {
+    if (page !== 'theater' || activeRoomCode || !hasLiveDatabaseSync()) return;
     const ids = selectedHoldIdsKey ? selectedHoldIdsKey.split(',') : [];
     const timer = window.setTimeout(() => {
       if (ids.length > 0) {
@@ -890,7 +1213,26 @@ export default function App() {
     handleQuickPick('party', n);
   };
 
-  const handleClickSeat3D = (seat, opts = {}) => {
+  const handleClickSeat3D = async (seat, opts = {}) => {
+    if (activeRoomCode) {
+      if (seat.isOccupied) return;
+      if (!currentGroupParticipant) {
+        triggerSeatRuleToast('Enter your nickname on the panel to join before picking seats.');
+        return;
+      }
+      const res = await apiToggleGroupSeat(activeRoomCode, {
+        participantId: currentGroupParticipant.id,
+        seat,
+      });
+      if (res?.ok) {
+        applyLoadedGroupRoom(res.room, res.participants);
+        setFocusedSeatId(seat.id);
+      } else if (res?.error) {
+        triggerSeatRuleToast(res.error);
+      }
+      return;
+    }
+
     if (seat.isOccupied || seat.isHeld) return;
     const desired = Math.max(1, Number(targetSeatCount || 1));
 
@@ -1489,7 +1831,10 @@ export default function App() {
           <button
             type="button"
             className="seat-back-pill"
-            onClick={() => setPage('listings')}
+            onClick={() => {
+              if (activeRoomCode) handleExitGroupRoom();
+              setPage('listings');
+            }}
             title="Back to Movies & Showtimes"
           >
             <ArrowLeft size={15} />
@@ -1688,31 +2033,55 @@ export default function App() {
               onStepSeat={handleStepSeat}
               movie={movie}
               viewMetrics={viewMetrics}
+              groupSeatClaims={groupSeatClaims}
             />
           </Suspense>
         </div>
 
-        <BookingPanel
-          movie={movie}
-          showtime={showtime}
-          activeSeat={activeSeat}
-          viewMode={viewMode}
-          viewMetrics={viewMetrics}
-          selectedSeats={selectedSeats}
-          onFocusSeat={handleFocusSeat}
-          onRemoveSeat={handleRemoveSeat}
-          onQuickPick={handleQuickPick}
-          onShareSeat={handleShareSeatView}
-          onOpenSeatMap={() => setMiniMapSignal((n) => n + 1)}
-          onEnterHall={() => setViewMode('hall')}
-          snackCounts={snackCounts}
-          onUpdateSnack={handleUpdateSnack}
-          onConfirmBooking={handleOpenCheckout}
-          isSignedIn={isSignedInMember}
-          holdSecondsLeft={holdSecondsLeft}
-          targetSeatCount={targetSeatCount}
-          onChangeTargetSeatCount={() => setSeatCountModalOpen(true)}
-        />
+        {activeRoomCode ? (
+          <GroupRoomPanel
+            room={groupRoom}
+            participants={groupParticipants}
+            currentParticipant={currentGroupParticipant}
+            seatError={seatRuleToast}
+            conflictData={groupConflictData}
+            busyAction={groupBusyAction}
+            liveSyncActive={groupLiveSync}
+            onJoinRoom={handleJoinGroupRoom}
+            onLockRoom={handleLockGroupRoom}
+            onSwapConflictedSeat={handleSwapConflictedSeat}
+            onUpdateAddons={handleUpdateGroupAddons}
+            onPayShare={(pid) => handlePayGroupShare(pid, false)}
+            onSimulateAllPaid={() => handlePayGroupShare(groupParticipantId, true)}
+            onViewTicketPass={(p) => handleViewGroupTicketPass(p)}
+            onExitRoom={handleExitGroupRoom}
+            onStartNewRoom={handleStartGroupRoom}
+          />
+        ) : (
+          <BookingPanel
+            movie={movie}
+            showtime={showtime}
+            activeSeat={activeSeat}
+            viewMode={viewMode}
+            viewMetrics={viewMetrics}
+            selectedSeats={selectedSeats}
+            onFocusSeat={handleFocusSeat}
+            onRemoveSeat={handleRemoveSeat}
+            onQuickPick={handleQuickPick}
+            onShareSeat={handleShareSeatView}
+            onOpenSeatMap={() => setMiniMapSignal((n) => n + 1)}
+            onEnterHall={() => setViewMode('hall')}
+            snackCounts={snackCounts}
+            onUpdateSnack={handleUpdateSnack}
+            onConfirmBooking={handleOpenCheckout}
+            isSignedIn={isSignedInMember}
+            holdSecondsLeft={holdSecondsLeft}
+            targetSeatCount={targetSeatCount}
+            onChangeTargetSeatCount={() => setSeatCountModalOpen(true)}
+            onStartGroupRoom={handleStartGroupRoom}
+            groupRoomBusy={groupBusyAction === 'create'}
+          />
+        )}
       </main>
 
       <TicketVerifyModal

@@ -402,3 +402,139 @@ export async function apiAdminDeleteBooking(pin, confirmationCode, userEmail) {
     { throwOnHttpError: false }
   );
 }
+
+
+export async function apiCreateGroupRoom(payload) {
+  return fetchJson(
+    '/api/rooms',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiGetGroupRoom(roomCode) {
+  return fetchJson(`/api/rooms/${encodeURIComponent(roomCode)}`, {}, { throwOnHttpError: false });
+}
+
+export async function apiJoinGroupRoom(roomCode, payload) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/join`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiToggleGroupSeat(roomCode, { participantId, seat }) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/seats/toggle`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participantId, seat }),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiSwapGroupSeat(roomCode, { participantId, oldSeatId, newSeat }) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/seats/swap`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participantId, oldSeatId, newSeat }),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiUpdateGroupAddons(roomCode, { participantId, addons }) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/addons`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participantId, addons }),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiLockGroupRoom(roomCode, { participantId }) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/lock`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participantId }),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export async function apiPayGroupShare(roomCode, { participantId, simulateAll = false, paymentMethod = 'UPI' }) {
+  return fetchJson(
+    `/api/rooms/${encodeURIComponent(roomCode)}/pay`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ participantId, simulateAll, paymentMethod }),
+    },
+    { throwOnHttpError: false }
+  );
+}
+
+export function subscribeGroupRoomStream(roomCode, onRoomData, onStatusChange) {
+  let es = null;
+  let closed = false;
+  let pollTimer = null;
+
+  const doPoll = async () => {
+    if (closed) return;
+    try {
+      const res = await apiGetGroupRoom(roomCode);
+      if (!closed && res?.ok) {
+        onRoomData({ room: res.room, participants: res.participants });
+      }
+    } catch {
+      // ignore poll failure
+    }
+  };
+
+  try {
+    es = new EventSource(apiUrl(`/api/rooms/${encodeURIComponent(roomCode)}/stream`));
+    es.addEventListener('room', (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data || '{}');
+        if (parsed?.room) {
+          onStatusChange?.(true);
+          onRoomData(parsed);
+        }
+      } catch {
+        // ignore parse error
+      }
+    });
+    es.onerror = () => {
+      onStatusChange?.(false);
+    };
+  } catch {
+    onStatusChange?.(false);
+  }
+
+  // Fallback polling every 2.5s so changes always appear even if SSE buffers
+  pollTimer = window.setInterval(doPoll, 2500);
+
+  return () => {
+    closed = true;
+    if (es) es.close();
+    if (pollTimer) window.clearInterval(pollTimer);
+  };
+}

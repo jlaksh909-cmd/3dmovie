@@ -19,6 +19,7 @@ import {
 } from './services/paymentService.js';
 import { sendTicketConfirmationEmail } from './services/notificationService.js';
 import { createBookingRepository, seedSqliteDatabase } from './db/repository.js';
+import { createGroupRoomService } from './services/groupRoomService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadEnvFile(path.resolve(__dirname, '../.env'));
@@ -184,8 +185,9 @@ seedIfNeeded();
 seedSqliteDatabase(db);
 const repo = await createBookingRepository(db);
 
-// Real-time SSE seat subscribers (fed by Firestore onSnapshot + immediate mutations)
+// Real-time SSE seat & group room subscribers
 const seatStreamClients = new Set();
+const roomStreamClients = new Map(); // roomCode -> Set<ServerResponse>
 
 async function broadcastFullSeatState() {
   if (seatStreamClients.size === 0) return;
@@ -213,6 +215,43 @@ async function broadcastFullSeatState() {
   }
 }
 
+let groupRoomService = null;
+
+async function broadcastRoomState(roomCode) {
+  const code = String(roomCode || '').trim().toUpperCase();
+  const listeners = roomStreamClients.get(code);
+  if (!listeners || listeners.size === 0 || !groupRoomService) return;
+  try {
+    const res = await groupRoomService.getRoom(code);
+    if (!res?.ok) return;
+    const payload = `event: room\ndata: ${JSON.stringify({
+      room: res.room,
+      participants: res.participants,
+      ts: Date.now(),
+    })}\n\n`;
+    for (const clientRes of listeners) {
+      try {
+        clientRes.write(payload);
+      } catch {
+        listeners.delete(clientRes);
+      }
+    }
+  } catch {
+    // ignore room broadcast error
+  }
+}
+
+groupRoomService = createGroupRoomService({
+  db,
+  repo,
+  onRoomChanged: (code) => {
+    broadcastRoomState(code);
+  },
+  onSeatsChanged: () => {
+    broadcastFullSeatState();
+  },
+});
+
 repo.subscribeBookedSeats(() => {
   broadcastFullSeatState();
 });
@@ -225,7 +264,8 @@ setInterval(() => {
   if (seatStreamClients.size > 0) {
     broadcastFullSeatState();
   }
-}, 15000);
+  groupRoomService?.sweepExpiredRooms().catch(() => {});
+}, 10000);
 
 async function getCatalogPayload() {
   const theaters = db.prepare('SELECT * FROM theaters').all().map((t) => ({
@@ -716,6 +756,135 @@ const server = http.createServer(async (req, res) => {
       const heldSeatsByShow = await repo.releaseSeatHolds({ showKey, sessionId });
       broadcastFullSeatState();
       return sendJson(res, 200, { ok: true, heldSeatsByShow }, req);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/rooms') {
+      const auth = await resolveVerifiedEmail(req);
+      const body = await readBody(req);
+      const result = await groupRoomService.createRoom({
+        showtimeId: body.showtimeId || body.showKey,
+        hostName: body.hostName || body.participantName || 'Host',
+        userEmail: auth.email || body.userEmail || null,
+        movie: body.movie || {},
+        theater: body.theater || {},
+        auditorium: body.auditorium || {},
+        showtime: body.showtime || '9:15 PM',
+        dateId: body.dateId || 'today',
+        dateLabel: body.dateLabel || 'Today',
+        initialSeats: body.initialSeats || [],
+      });
+      return sendJson(res, 201, result, req);
+    }
+
+    if (pathname.startsWith('/api/rooms/')) {
+      const rest = pathname.replace('/api/rooms/', '');
+      const segments = rest.split('/').filter(Boolean);
+      const code = decodeURIComponent(segments[0] || '').toUpperCase();
+      const subPath = segments.slice(1).join('/');
+
+      if (req.method === 'GET' && subPath === 'stream') {
+        res.writeHead(
+          200,
+          corsHeaders(req, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          })
+        );
+        if (!roomStreamClients.has(code)) roomStreamClients.set(code, new Set());
+        roomStreamClients.get(code).add(res);
+
+        const initial = await groupRoomService.getRoom(code);
+        res.write(
+          `event: room\ndata: ${JSON.stringify({
+            ...(initial?.ok ? { room: initial.room, participants: initial.participants } : { error: initial?.error }),
+            ts: Date.now(),
+          })}\n\n`
+        );
+
+        const keepAlive = setInterval(() => {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            clearInterval(keepAlive);
+            roomStreamClients.get(code)?.delete(res);
+          }
+        }, 20000);
+
+        req.on('close', () => {
+          clearInterval(keepAlive);
+          roomStreamClients.get(code)?.delete(res);
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && !subPath) {
+        const result = await groupRoomService.getRoom(code);
+        return sendJson(res, result.ok ? 200 : result.status || 404, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'join') {
+        const auth = await resolveVerifiedEmail(req);
+        const body = await readBody(req);
+        const result = await groupRoomService.joinRoom({
+          roomCode: code,
+          participantName: body.participantName,
+          userEmail: auth.email || body.userEmail || null,
+          participantId: body.participantId || null,
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 400, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'seats/toggle') {
+        const body = await readBody(req);
+        const result = await groupRoomService.toggleSeat({
+          roomCode: code,
+          participantId: body.participantId,
+          seat: body.seat,
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 409, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'seats/swap') {
+        const body = await readBody(req);
+        const result = await groupRoomService.swapSeat({
+          roomCode: code,
+          participantId: body.participantId,
+          oldSeatId: body.oldSeatId,
+          newSeat: body.newSeat,
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 409, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'addons') {
+        const body = await readBody(req);
+        const result = await groupRoomService.updateAddons({
+          roomCode: code,
+          participantId: body.participantId,
+          addons: body.addons,
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 400, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'lock') {
+        const body = await readBody(req);
+        const result = await groupRoomService.lockForPayment({
+          roomCode: code,
+          participantId: body.participantId,
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 409, result, req);
+      }
+
+      if (req.method === 'POST' && subPath === 'pay') {
+        const body = await readBody(req);
+        const result = await groupRoomService.payShare({
+          roomCode: code,
+          participantId: body.participantId,
+          simulateAll: Boolean(body.simulateAll),
+          paymentMethod: body.paymentMethod || 'UPI',
+        });
+        return sendJson(res, result.ok ? 200 : result.status || 400, result, req);
+      }
     }
 
     if (pathname.startsWith('/api/admin/')) {
