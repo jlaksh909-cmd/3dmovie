@@ -533,10 +533,36 @@ export default function MoviesPage({
           </div>
 
           <div className="bms-section-head">
-            <div className="bms-section-head-left">
+            <div className="bms-section-head-left" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h2>
                 Now Showing in {selectedCity} ({visibleMovies.length})
               </h2>
+              <span
+                style={{
+                  fontSize: '0.7rem',
+                  fontWeight: 700,
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  background:
+                    moviesSource === 'serpapi' || moviesSource === 'tmdb'
+                      ? 'rgba(34, 197, 94, 0.14)'
+                      : 'rgba(245, 158, 11, 0.14)',
+                  border:
+                    moviesSource === 'serpapi' || moviesSource === 'tmdb'
+                      ? '1px solid rgba(34, 197, 94, 0.35)'
+                      : '1px solid rgba(245, 158, 11, 0.35)',
+                  color:
+                    moviesSource === 'serpapi' || moviesSource === 'tmdb'
+                      ? '#16a34a'
+                      : '#b45309',
+                }}
+              >
+                {moviesSource === 'serpapi'
+                  ? '● Live Cinema Feed'
+                  : moviesSource === 'tmdb'
+                    ? '● Live TMDB Feed'
+                    : 'Cached Schedule'}
+              </span>
             </div>
 
             {selected3DFilter !== 'all' && (

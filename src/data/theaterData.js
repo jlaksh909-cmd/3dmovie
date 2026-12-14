@@ -12,13 +12,16 @@ export const CINEMA_INFO = {
 export const CITIES = SEED_CITIES;
 
 function buildDynamicShowDates() {
-  const fmt = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' });
-  const weekdayFmt = new Intl.DateTimeFormat('en-IN', { weekday: 'short' });
-  const dayOffset = (n) => {
-    const d = new Date();
-    d.setDate(d.getDate() + n);
-    return d;
-  };
+  const fmt = new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Kolkata',
+  });
+  const weekdayFmt = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'short',
+    timeZone: 'Asia/Kolkata',
+  });
+  const dayOffset = (n) => new Date(Date.now() + n * 86400000);
   const d0 = dayOffset(0);
   const d1 = dayOffset(1);
   const d2 = dayOffset(2);

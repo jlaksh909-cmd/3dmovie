@@ -237,29 +237,49 @@ async function fetchSerpShowtimeQuery(query, loc, gl, serpKey) {
   }
 }
 
+const CITY_SHOWTIME_SOURCES = [
+  [/delhi|ncr|noida|gurgaon|gurugram|faridabad|ghaziabad/i, [['PVR Ambience Mall Vasant Kunj showtimes', 'New Delhi, Delhi, India']]],
+  [/mumbai|thane|navi\s*mumbai/i, [['PVR ICON Phoenix Palladium showtimes', 'Mumbai, Maharashtra, India']]],
+  [/bengaluru|bangalore/i, [['PVR Orion Mall Bengaluru showtimes', 'Bengaluru, Karnataka, India']]],
+  [/hyderabad|secunderabad/i, [['AMB Cinemas Gachibowli showtimes', 'Hyderabad, Telangana, India']]],
+  [/pune/i, [['PVR Phoenix Marketcity Pune showtimes', 'Pune, Maharashtra, India']]],
+  [/chennai|madras/i, [['Sathyam Cinemas Chennai showtimes', 'Chennai, Tamil Nadu, India']]],
+  [/kolkata|calcutta/i, [['INOX South City Kolkata showtimes', 'Kolkata, West Bengal, India']]],
+  [/ahmedabad|gandhinagar/i, [['PVR Acropolis Ahmedabad showtimes', 'Ahmedabad, Gujarat, India']]],
+];
+
+function getCityCinemaQueries(region = 'IN', city = '') {
+  if (region === 'US') {
+    return [['AMC Empire 25 New York showtimes', 'New York, NY, United States']];
+  }
+  const cleanCity = String(city || '').trim();
+  for (const [pattern, queries] of CITY_SHOWTIME_SOURCES) {
+    if (pattern.test(cleanCity)) return queries;
+  }
+  if (cleanCity) {
+    return [
+      [`PVR ${cleanCity} showtimes`, `${cleanCity}, India`],
+      ['PVR ICON Phoenix Palladium showtimes', 'Mumbai, Maharashtra, India'],
+    ];
+  }
+  return [
+    ['PVR Ambience Mall Vasant Kunj showtimes', 'New Delhi, Delhi, India'],
+    ['PVR ICON Phoenix Palladium showtimes', 'Mumbai, Maharashtra, India'],
+  ];
+}
+
 async function fetchLiveMoviesViaSerpApi({ cache, dbTheaters = [], region = 'IN', city = '' }) {
   const serpKey = String(process.env.SERPAPI_KEY || '').trim();
   if (!serpKey) return null;
 
   const cleanCity = String(city || '').trim();
-  const cacheKey = `serpapi:now_playing:all:${region}:${cleanCity.toLowerCase() || 'all'}`;
+  const cacheKey = `serpapi:now_playing:v2:${region}:${cleanCity.toLowerCase() || 'all'}`;
   const cached = cache.get(cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
 
-  const queries =
-    region === 'US'
-      ? [['AMC Empire 25 New York showtimes', 'New York, NY, United States']]
-      : [
-          ...(cleanCity.toLowerCase().includes('hyderabad')
-            ? [['AMB Cinemas Gachibowli showtimes', 'Hyderabad, Telangana, India']]
-            : []),
-          ['PVR ICON Phoenix Palladium showtimes', 'Mumbai, Maharashtra, India'],
-          ...(cleanCity.toLowerCase().includes('hyderabad')
-            ? []
-            : [['AMB Cinemas Gachibowli showtimes', 'Hyderabad, Telangana, India']]),
-        ];
+  const queries = getCityCinemaQueries(region, cleanCity);
 
   const payloads = await Promise.all(
     queries.map(([q, loc]) =>
@@ -273,10 +293,11 @@ async function fetchLiveMoviesViaSerpApi({ cache, dbTheaters = [], region = 'IN'
     const dayBlocks = Array.isArray(data?.showtimes) ? data.showtimes : [];
     for (const dayBlock of dayBlocks) {
       const list = Array.isArray(dayBlock?.movies) ? dayBlock.movies : [];
+      const blockDayLabel = [dayBlock.day, dayBlock.date].filter(Boolean).join(' ').trim() || 'Today';
       for (const entry of list) {
         const rawTitle = String(entry?.name || '').trim();
         const key = rawTitle.toLowerCase();
-        if (!rawTitle || seenTitles.has(key)) continue;
+        if (!rawTitle) continue;
 
         const showing = Array.isArray(entry?.showing) ? entry.showing : [];
         const formats = [];
@@ -287,15 +308,29 @@ async function fetchLiveMoviesViaSerpApi({ cache, dbTheaters = [], region = 'IN'
             if (t) timesSet.add(String(t).toUpperCase().replace(/([AP]M)$/, ' $1').trim());
           }
         }
+
+        if (seenTitles.has(key)) {
+          const existing = seenTitles.get(key);
+          if (!existing.availableDays.includes(blockDayLabel)) {
+            existing.availableDays.push(blockDayLabel);
+          }
+          formats.forEach((f) => {
+            if (!existing.formats.includes(f)) existing.formats.push(f);
+          });
+          continue;
+        }
+
         seenTitles.set(key, {
           title: rawTitle,
           day: dayBlock.day || 'Today',
           date: dayBlock.date || null,
+          availableDays: [blockDayLabel],
           formats,
-          times: [...timesSet].slice(0, 4),
+          times: [...timesSet].slice(0, 6),
         });
       }
     }
+    if (seenTitles.size > 0 && queries.length > 1) break;
   }
 
   const rawMovies = [...seenTitles.values()].slice(0, 30);
@@ -348,6 +383,8 @@ async function fetchLiveMoviesViaSerpApi({ cache, dbTheaters = [], region = 'IN'
       posterUrl: knownPoster || wikiMeta?.posterUrl || null,
       backdropUrl: null,
       releaseDate: item.date || new Date().toISOString().slice(0, 10),
+      availableDays: item.availableDays || ['Today'],
+      cityScreening: cleanCity || 'India',
       trailerKey: null,
       trailerUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(
         `${cleanTitle} official trailer`
@@ -372,13 +409,17 @@ async function fetchLiveMoviesViaSerpApi({ cache, dbTheaters = [], region = 'IN'
 }
 
 export async function getNowPlayingMovies({ cache, dbTheaters = [], region = 'IN', city = '' }) {
-  const cacheKey = `tmdb:now_playing:${region}:en-US`;
+  const cleanCity = String(city || '').trim();
+  const { accessToken, apiKey } = getTmdbCredentials();
+  const cacheKey =
+    accessToken || apiKey
+      ? `tmdb:now_playing:${region}:en-US`
+      : `tmdb:now_playing:v2:${region}:${cleanCity.toLowerCase() || 'all'}`;
   const cached = cache.get(cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
 
-  const { accessToken, apiKey } = getTmdbCredentials();
   if (!accessToken && !apiKey) {
     try {
       const liveSerp = await fetchLiveMoviesViaSerpApi({ cache, dbTheaters, region, city });
@@ -490,9 +531,9 @@ export async function getNowPlayingMovies({ cache, dbTheaters = [], region = 'IN
   }
 }
 
-export async function getMovieDetailsById({ id, cache, dbTheaters = [] }) {
+export async function getMovieDetailsById({ id, cache, dbTheaters = [], city = '' }) {
   const cleanId = String(id || '').trim();
-  const listRes = await getNowPlayingMovies({ cache, dbTheaters });
+  const listRes = await getNowPlayingMovies({ cache, dbTheaters, city });
   const match = listRes.movies.find(
     (m) => String(m.id) === cleanId || String(m.tmdbId) === cleanId
   );

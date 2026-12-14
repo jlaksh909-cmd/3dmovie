@@ -117,8 +117,9 @@ export async function fetchNowPlayingMovies(region = 'IN', city = '') {
   return fetchJson(`/api/movies/now-playing?${params.toString()}`);
 }
 
-export async function fetchMovieDetails(movieId) {
-  return fetchJson(`/api/movies/${encodeURIComponent(movieId)}`);
+export async function fetchMovieDetails(movieId, city = '') {
+  const q = city ? `?city=${encodeURIComponent(city)}` : '';
+  return fetchJson(`/api/movies/${encodeURIComponent(movieId)}${q}`);
 }
 
 export async function fetchShowtimes({ movieTitle, location, date = 'Today' }) {

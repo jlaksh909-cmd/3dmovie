@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cinemyshow-3d-shell-v16';
+const CACHE_NAME = 'cinemyshow-3d-shell-v17';
 const APP_SHELL = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',

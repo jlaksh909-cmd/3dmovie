@@ -49,7 +49,25 @@ function parseTimeMinutes(t = '') {
   const ap = (m[3] || '').toUpperCase();
   if (ap === 'PM' && hh !== 12) hh += 12;
   if (ap === 'AM' && hh === 12) hh = 0;
+  // Post-midnight cinema screenings (12:00 AM - 3:59 AM) belong to the night of the selected schedule day
+  if (ap === 'AM' && hh < 4) hh += 24;
   return hh * 60 + mm;
+}
+
+function getNowIstMinutes() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Kolkata',
+    }).formatToParts(new Date());
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value || 0);
+    const mm = Number(parts.find((p) => p.type === 'minute')?.value || 0);
+    return hh < 4 ? (hh + 24) * 60 + mm : hh * 60 + mm;
+  } catch {
+    return 0;
+  }
 }
 
 const TIME_WINDOWS = [
@@ -150,7 +168,7 @@ export default function MovieDetailsModal({
 
     let cancelled = false;
     setLoadingDetails(true);
-    fetchMovieDetails(movie.id)
+    fetchMovieDetails(movie.id, city)
       .then((res) => {
         if (!cancelled && res?.ok && res.movie) {
           setDetails(res.movie);
@@ -205,22 +223,37 @@ export default function MovieDetailsModal({
   }, [loadShowtimes]);
 
   const theaterList = showtimesData?.theaters || [];
+  const isTodaySelected = selectedDateId === 'today';
+  const nowIstMins = isTodaySelected ? getNowIstMinutes() : -1;
+  const isUpcomingSlot = React.useCallback(
+    (timeStr) => !isTodaySelected || parseTimeMinutes(timeStr) >= nowIstMins - 10,
+    [isTodaySelected, nowIstMins]
+  );
 
-  // Unique chronological showtimes available across city theaters
-  const availableTimes = useMemo(() => {
-    const map = new Map();
+  // Unique chronological upcoming showtimes available across city theaters
+  const { availableTimes, totalTimesCount } = useMemo(() => {
+    const allMap = new Map();
+    const upcomingMap = new Map();
     theaterList.forEach((th) => {
       (th.formats || []).forEach((fmt) => {
         (fmt.times || []).forEach((t) => {
           const norm = normalizeShowtimeLabel(t);
-          if (norm && !map.has(norm)) {
-            map.set(norm, norm);
+          if (!norm) return;
+          allMap.set(norm, norm);
+          if (isUpcomingSlot(norm)) {
+            upcomingMap.set(norm, norm);
           }
         });
       });
     });
-    return Array.from(map.values()).sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
-  }, [theaterList]);
+    const sortedUpcoming = Array.from(upcomingMap.values()).sort(
+      (a, b) => parseTimeMinutes(a) - parseTimeMinutes(b)
+    );
+    return {
+      availableTimes: sortedUpcoming,
+      totalTimesCount: allMap.size,
+    };
+  }, [theaterList, isUpcomingSlot]);
 
   const availableWindowIds = useMemo(() => {
     const winSet = new Set(['all']);
@@ -232,7 +265,7 @@ export default function MovieDetailsModal({
 
   const hasPickedSchedule = Boolean(selectedTime || selectedWindow);
 
-  // Available theater + format slots matching the selected date, time/window, and requested seatCount
+  // Available theater + format slots matching the selected date, upcoming time/window, and requested seatCount
   const matchingTheatersForSlot = useMemo(() => {
     if (!hasPickedSchedule || !movie) return [];
     const results = [];
@@ -256,7 +289,9 @@ export default function MovieDetailsModal({
       (th.formats || []).forEach((fmt, fmtIdx) => {
         const fmtTimes = Array.from(
           new Set((fmt.times || []).map((t) => normalizeShowtimeLabel(t)).filter(Boolean))
-        ).sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
+        )
+          .filter((t) => isUpcomingSlot(t))
+          .sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
         if (fmtTimes.length === 0) return;
 
         let slotTimes = fmtTimes;
@@ -358,6 +393,7 @@ export default function MovieDetailsModal({
     bookedSeatIdsByShow,
     seatCount,
     cardTimeOverrides,
+    isUpcomingSlot,
   ]);
 
   if (!movie) return null;
@@ -468,8 +504,8 @@ export default function MovieDetailsModal({
                 </h3>
                 <small>
                   {showtimesData?.source === 'serpapi'
-                    ? `Live Google Showtimes in ${city} ${showtimesData.cached ? '(cached)' : ''}`
-                    : `Pick a date and showtime in ${city}`}
+                    ? `Live Google Showtimes • ${showtimesData.canonicalLocation || city}${isTodaySelected ? ` (${availableTimes.length} upcoming today)` : ''}`
+                    : `Estimated schedule in ${city}`}
                 </small>
               </div>
 
@@ -492,7 +528,12 @@ export default function MovieDetailsModal({
                     key={d.id}
                     type="button"
                     className={`bms-date-tile ${selectedDateId === d.id ? 'active' : ''}`}
-                    onClick={() => setSelectedDateId(d.id)}
+                    onClick={() => {
+                      setSelectedDateId(d.id);
+                      setSelectedTime(null);
+                      setSelectedWindow(null);
+                      setCardTimeOverrides({});
+                    }}
                   >
                     <small>{d.label.split(',')[0]}</small>
                     <strong>{parts[0] || d.sub}</strong>
@@ -512,6 +553,29 @@ export default function MovieDetailsModal({
                 <span>{showtimesError}</span>
                 <button type="button" onClick={loadShowtimes}>
                   Retry
+                </button>
+              </div>
+            ) : availableTimes.length === 0 ? (
+              <div className="details-locked-prompt" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <span>
+                  {totalTimesCount > 0 && isTodaySelected
+                    ? `All today’s shows in ${city} have already started. Check Tomorrow (${SHOW_DATES[1]?.sub}) for upcoming live slots.`
+                    : `No live showtimes found in ${city} for ${activeDate.label}.`}
+                  {showtimesData?.availableDates?.length > 0 && (
+                    <> Next live dates: {showtimesData.availableDates.map((d) => `${d.day}${d.date ? ` (${d.date})` : ''}`).join(', ')}.</>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="details-window-pill active"
+                  onClick={() => {
+                    const nextId = selectedDateId === 'today' ? 'tomorrow' : 'weekend';
+                    setSelectedDateId(nextId);
+                    setSelectedTime(null);
+                    setSelectedWindow(null);
+                  }}
+                >
+                  View {selectedDateId === 'today' ? `Tomorrow (${SHOW_DATES[1]?.sub})` : SHOW_DATES[2]?.label} Shows →
                 </button>
               </div>
             ) : (

@@ -611,11 +611,13 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname.startsWith('/api/movies/')) {
       const movieId = decodeURIComponent(pathname.replace('/api/movies/', '').trim());
+      const city = url.searchParams.get('city') || '';
       const catalog = await getCatalogPayload();
       const payload = await getMovieDetailsById({
         id: movieId,
         cache: apiCache,
         dbTheaters: catalog.theaters,
+        city,
       });
       return sendJson(res, payload.ok ? 200 : 404, payload, req);
     }
