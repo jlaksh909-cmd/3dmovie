@@ -9957,3 +9957,55 @@ body,
   border-color: #ff506d;
   color: #fff;
 }
+
+.details-schedule-theaters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.details-schedule-theater-row {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.details-schedule-theater-row.active {
+  background: rgba(255, 80, 109, 0.08);
+  border-color: rgba(255, 80, 109, 0.5);
+}
+
+.details-schedule-theater-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.details-schedule-theater-info strong {
+  color: #f8fafc;
+  font-size: 0.92rem;
+}
+
+.details-schedule-theater-info small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #94a3b8;
+  font-size: 0.74rem;
+}
+
+.details-schedule-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.details-schedule-times .details-time-chip {
+  padding: 6px 10px;
+  font-size: 0.76rem;
+}

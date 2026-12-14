@@ -143,7 +143,9 @@ export default function MovieDetailsModal({
 
   const [selectedDateId, setSelectedDateId] = useState(dateId || SHOW_DATES[0].id);
   const [selectedTime, setSelectedTime] = useState(null);
+  const [selectedTheaterKey, setSelectedTheaterKey] = useState(null);
   const [selectedWindow, setSelectedWindow] = useState(null);
+  const [timeFilterWindow, setTimeFilterWindow] = useState('all');
   const [cardTimeOverrides, setCardTimeOverrides] = useState({});
   const [seatCount, setSeatCount] = useState(2);
 
@@ -157,7 +159,9 @@ export default function MovieDetailsModal({
     setShowTrailerPlayer(false);
     setSelectedDateId(dateId || SHOW_DATES[0].id);
     setSelectedTime(null);
+    setSelectedTheaterKey(null);
     setSelectedWindow(null);
+    setTimeFilterWindow('all');
     setCardTimeOverrides({});
     setSeatCount(2);
 
@@ -263,6 +267,55 @@ export default function MovieDetailsModal({
     return TIME_WINDOWS.filter((w) => winSet.has(w.id));
   }, [availableTimes]);
 
+  // Theater-grouped upcoming showtime rows so users always see WHICH theater has WHICH times
+  const theaterScheduleRows = useMemo(() => {
+    const rows = [];
+    theaterList.forEach((th, idx) => {
+      const cleanName = (th.theaterName || '').trim().toLowerCase();
+      const matchedTheater =
+        theaters.find((t) => t.id === th.theaterId) ||
+        theaters.find((t) => cleanName && t.name.trim().toLowerCase() === cleanName) || {
+          id: th.theaterId || `venue-${city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+          city,
+          chain: (th.theaterName || 'Cinema').split(/[:\s]/)[0],
+          name: th.theaterName,
+          location: th.address || city,
+          distance: '2.5 km',
+          amenities: ['3D Preview', 'M-Ticket'],
+        };
+
+      (th.formats || []).forEach((fmt, fmtIdx) => {
+        const allUpcoming = Array.from(
+          new Set((fmt.times || []).map((t) => normalizeShowtimeLabel(t)).filter(Boolean))
+        )
+          .filter((t) => isUpcomingSlot(t))
+          .sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
+
+        const filteredTimes =
+          timeFilterWindow === 'all'
+            ? allUpcoming
+            : allUpcoming.filter((t) => getTimeWindowId(parseTimeMinutes(t)) === timeFilterWindow);
+
+        if (filteredTimes.length === 0) return;
+
+        rows.push({
+          key: `${matchedTheater.id}-${fmt.formatName}-${idx}-${fmtIdx}`,
+          theater: matchedTheater,
+          theaterName: th.theaterName || matchedTheater.name,
+          address: th.address || matchedTheater.location || city,
+          formatName: fmt.formatName || '3D Digital',
+          times: filteredTimes,
+        });
+      });
+    });
+    return rows;
+  }, [theaterList, theaters, city, isUpcomingSlot, timeFilterWindow]);
+
+  const selectedTheaterRow = useMemo(
+    () => theaterScheduleRows.find((r) => r.key === selectedTheaterKey) || null,
+    [theaterScheduleRows, selectedTheaterKey]
+  );
+
   const hasPickedSchedule = Boolean(selectedTime || selectedWindow);
 
   // Available theater + format slots matching the selected date, upcoming time/window, and requested seatCount
@@ -294,6 +347,7 @@ export default function MovieDetailsModal({
           .sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
         if (fmtTimes.length === 0) return;
 
+        const cardKey = `${matchedTheater.id}-${fmt.formatName}-${idx}-${fmtIdx}`;
         let slotTimes = fmtTimes;
         let isExactMatch = false;
         let matchRank = 0;
@@ -318,7 +372,7 @@ export default function MovieDetailsModal({
 
           if (exactTime) {
             isExactMatch = true;
-            matchRank = 0;
+            matchRank = cardKey === selectedTheaterKey ? -1 : 0;
             defaultTime = exactTime;
             slotTimes = [exactTime, ...fmtTimes.filter((t) => t !== exactTime)].slice(0, 4);
           } else if (minDiff <= 180 || sameWindowTimes.length > 0) {
@@ -338,7 +392,6 @@ export default function MovieDetailsModal({
           slotTimes = fmtTimes.slice(0, 4);
         }
 
-        const cardKey = `${matchedTheater.id}-${fmt.formatName}-${idx}-${fmtIdx}`;
         const chosenTime =
           cardTimeOverrides[cardKey] && slotTimes.includes(cardTimeOverrides[cardKey])
             ? cardTimeOverrides[cardKey]
@@ -363,6 +416,7 @@ export default function MovieDetailsModal({
         if (availableSeatsCount >= seatCount) {
           results.push({
             key: cardKey,
+            isUserSelectedTheater: cardKey === selectedTheaterKey,
             theater: matchedTheater,
             theaterName: th.theaterName || matchedTheater.name,
             address: th.address || matchedTheater.location || city,
@@ -384,6 +438,7 @@ export default function MovieDetailsModal({
   }, [
     hasPickedSchedule,
     selectedTime,
+    selectedTheaterKey,
     selectedWindow,
     movie,
     theaterList,
@@ -403,22 +458,22 @@ export default function MovieDetailsModal({
   const depthPct = Math.min(100, Math.max(0, ((depthScore - 7.0) / 3.0) * 100));
   const formats3D = activeMovie.supported3DFormats || ['IMAX 3D', 'RealD 3D'];
 
-  const handlePickTime = (time) => {
+  const handlePickTheaterSlot = (row, time) => {
+    setSelectedTheaterKey(row.key);
     setSelectedTime(time);
     setSelectedWindow(null);
-    setCardTimeOverrides({});
+    setCardTimeOverrides({ [row.key]: time });
     window.setTimeout(() => {
       revealedContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 80);
   };
 
-  const handlePickWindow = (winId) => {
+  const handleFilterWindow = (winId) => {
+    setTimeFilterWindow(winId);
     setSelectedWindow(winId);
     setSelectedTime(null);
+    setSelectedTheaterKey(null);
     setCardTimeOverrides({});
-    window.setTimeout(() => {
-      revealedContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 80);
   };
 
   const handleSelectTheater = (item, timeOverride = null) => {
@@ -481,9 +536,9 @@ export default function MovieDetailsModal({
                   <small className="details-syncing">Checking cinemas…</small>
                 ) : (
                   <div className="details-theater-chips">
-                    {theaterList.map((th, i) => (
-                      <span key={`${th.theaterName}-${i}`} className="details-theater-chip">
-                        {th.theaterName}
+                    {theaterScheduleRows.slice(0, 8).map((row) => (
+                      <span key={row.key} className="details-theater-chip">
+                        {row.theaterName} · {row.times.slice(0, 2).join(', ')}
                       </span>
                     ))}
                   </div>
@@ -531,7 +586,9 @@ export default function MovieDetailsModal({
                     onClick={() => {
                       setSelectedDateId(d.id);
                       setSelectedTime(null);
+                      setSelectedTheaterKey(null);
                       setSelectedWindow(null);
+                      setTimeFilterWindow('all');
                       setCardTimeOverrides({});
                     }}
                   >
@@ -585,24 +642,44 @@ export default function MovieDetailsModal({
                     <button
                       key={win.id}
                       type="button"
-                      className={`details-window-pill ${selectedWindow === win.id ? 'active' : ''}`}
-                      onClick={() => handlePickWindow(win.id)}
+                      className={`details-window-pill ${timeFilterWindow === win.id ? 'active' : ''}`}
+                      onClick={() => handleFilterWindow(win.id)}
                     >
                       {win.label}
                     </button>
                   ))}
                 </div>
-                <div className="details-times-grid">
-                  {availableTimes.map((time) => (
-                    <button
-                      key={time}
-                      type="button"
-                      className={`details-time-chip ${selectedTime === time ? 'active' : ''}`}
-                      onClick={() => handlePickTime(time)}
+                <div className="details-schedule-theaters">
+                  {theaterScheduleRows.map((row) => (
+                    <div
+                      key={row.key}
+                      className={`details-schedule-theater-row ${selectedTheaterKey === row.key ? 'active' : ''}`}
                     >
-                      <Clock size={13} />
-                      <span>{time}</span>
-                    </button>
+                      <div className="details-schedule-theater-info">
+                        <div className="details-theater-title-row">
+                          <strong>{row.theaterName}</strong>
+                          <span className="details-format-badge">{row.formatName}</span>
+                        </div>
+                        <small>
+                          <MapPin size={11} /> {row.address}
+                        </small>
+                      </div>
+                      <div className="details-schedule-times">
+                        {row.times.map((time) => (
+                          <button
+                            key={time}
+                            type="button"
+                            className={`details-time-chip ${
+                              selectedTheaterKey === row.key && selectedTime === time ? 'active' : ''
+                            }`}
+                            onClick={() => handlePickTheaterSlot(row, time)}
+                          >
+                            <Clock size={12} />
+                            <span>{time}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </>
@@ -613,7 +690,7 @@ export default function MovieDetailsModal({
             <div className="details-locked-prompt">
               <Film size={16} />
               <span>
-                Click a <b>date</b> and <b>time slot or showtime</b> above to reveal cast members, full movie info, choose your seat count, and see all available theaters.
+                Click any theater’s <b>showtime</b> above to reveal cast members, movie details, seat count, and confirm your cinema.
               </span>
             </div>
           ) : (
@@ -716,7 +793,11 @@ export default function MovieDetailsModal({
                       <Users size={15} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />
                       How Many Seats?
                     </h3>
-                    <small>Pick number of tickets for {activeDate.label} at {selectedTime}</small>
+                    <small>
+                      Pick number of tickets for {activeDate.label}
+                      {selectedTime ? ` at ${selectedTime}` : ''}
+                      {selectedTheaterRow ? ` • ${selectedTheaterRow.theaterName}` : ''}
+                    </small>
                   </div>
                   <span className="details-seat-count-badge">{seatCount} {seatCount === 1 ? 'Seat' : 'Seats'}</span>
                 </div>
@@ -764,13 +845,15 @@ export default function MovieDetailsModal({
                           <div className="details-theater-title-row">
                             <strong>{item.theaterName}</strong>
                             <span className="details-format-badge">{item.formatName}</span>
-                            {selectedTime && (
+                            {item.isUserSelectedTheater ? (
+                              <span className="details-match-badge exact">Selected Theater</span>
+                            ) : selectedTime ? (
                               <span
                                 className={`details-match-badge ${item.isExactMatch ? 'exact' : 'nearby'}`}
                               >
                                 {item.isExactMatch ? 'Exact Time' : 'Nearby Slot'}
                               </span>
-                            )}
+                            ) : null}
                           </div>
                           <span>
                             <MapPin size={12} /> {item.address}
