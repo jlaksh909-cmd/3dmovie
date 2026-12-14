@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cinemyshow-3d-shell-v9';
+const CACHE_NAME = 'cinemyshow-3d-shell-v16';
 const APP_SHELL = [
   '/manifest.webmanifest',
   '/icons/icon-192.png',
@@ -16,15 +16,17 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((oldKey) => caches.delete(oldKey))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME)
+            .map((oldKey) => caches.delete(oldKey))
+        )
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -35,30 +37,13 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // Always prefer fresh network HTML for navigations so new deployments load immediately
+  // Never serve stale cached HTML or JS bundles across deployments
   if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
-    event.respondWith(
-      fetch(new Request(req, { cache: 'no-store' }))
-        .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/', clone)).catch(() => {});
-          return res;
-        })
-        .catch(() => caches.match('/'))
-    );
+    event.respondWith(fetch(new Request(req, { cache: 'no-store' })));
     return;
   }
 
-  // Network-first for mutable assets, cache fallback offline
-  event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.ok) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(req))
-  );
+  if (APP_SHELL.includes(url.pathname)) {
+    event.respondWith(caches.match(req).then((cached) => cached || fetch(req)));
+  }
 });

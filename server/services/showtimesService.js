@@ -58,13 +58,22 @@ function parseSerpApiShowtimes(data, fallbackDate = 'Today') {
       const formats = showing
         .map((fmt) => ({
           formatName: fmt.type || '3D Digital',
-          times: Array.isArray(fmt.time) ? fmt.time.filter(Boolean) : [],
+          times: Array.from(
+            new Set(
+              (Array.isArray(fmt.time) ? fmt.time : [])
+                .map((t) => String(t || '').trim())
+                .filter(Boolean)
+            )
+          ),
         }))
         .filter((f) => f.times.length > 0);
 
       if (th.name && formats.length > 0) {
+        const nameSlug = String(th.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30);
+        const addrSlug = String(th.address || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 14);
+        const theaterId = addrSlug ? `serp-${nameSlug}-${addrSlug}` : `serp-${nameSlug}`;
         parsed.push({
-          theaterId: `serp-${String(th.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36)}`,
+          theaterId,
           theaterName: th.name,
           address: th.address || '',
           date: dateStr,

@@ -780,6 +780,7 @@ export default function App() {
     showtime: chosenTime,
     dateId,
     dateLabel,
+    seatCount = null,
   }) => {
     setSelectedMovieId(chosenMovie.id);
     setSelectedTheaterId(chosenTheater.id);
@@ -793,7 +794,14 @@ export default function App() {
     setHoveredSeat(null);
     setViewMode('hall');
     setPage('theater');
-    setSeatCountModalOpen(true);
+    if (seatCount) {
+      const n = Math.max(1, Math.min(8, Number(seatCount)));
+      setTargetSeatCount(n);
+      setClickBehavior(n > 1 ? 'multi' : 'sit');
+      setSeatCountModalOpen(false);
+    } else {
+      setSeatCountModalOpen(true);
+    }
     syncFromDatabase();
   };
 

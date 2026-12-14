@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Search,
   ChevronDown,
@@ -11,19 +11,12 @@ import {
   User,
   Database,
   Sparkles,
-  Smartphone,
-  Utensils,
   Armchair,
   QrCode,
   X,
   LocateFixed,
 } from 'lucide-react';
-import {
-  AUDITORIUMS,
-  SHOW_DATES,
-  buildAuditoriumSeats,
-  formatINR,
-} from '../data/theaterData';
+import { SHOW_DATES } from '../data/theaterData';
 import MoviePosterArt from './MoviePosterArt';
 import MovieDetailsModal from './MovieDetailsModal';
 import InstallAppBanner from './InstallAppBanner';
@@ -51,17 +44,13 @@ export default function MoviesPage({
   onOpenVerify,
   onOpenAdmin,
 }) {
-  const [selectedDateId, setSelectedDateId] = useState(SHOW_DATES[0].id);
-  const [selectedMovieFilter, setSelectedMovieFilter] = useState('all');
-  const [selectedTheaterId, setSelectedTheaterId] = useState('all');
-  const [selectedFormat, setSelectedFormat] = useState('all');
+  const [selectedDateId] = useState(SHOW_DATES[0].id);
   const [selected3DFilter, setSelected3DFilter] = useState('all');
   const [detailMovie, setDetailMovie] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [customCityInput, setCustomCityInput] = useState('');
   const [activeSlide, setActiveSlide] = useState(0);
-  const showtimesRef = useRef(null);
 
   const heroSlides = useMemo(() => {
     const gradients = [
@@ -76,7 +65,7 @@ export default function MoviesPage({
         kicker: `NOW SHOWING • ${m.format || 'IMAX 3D'} • 360° SEAT POV`,
         title: m.title,
         subtitle: m.tagline || `Preview your exact viewing angle in ${selectedCity} before booking`,
-        cta: idx === 0 ? 'Preview 3D Seats' : idx === 1 ? 'Explore IMAX Hall' : 'Book Showtime',
+        cta: idx === 0 ? 'Explore Movie' : idx === 1 ? 'View 3D Format' : 'Select Movie',
         gradient: m.posterGradient || gradients[idx % gradients.length],
         movieId: m.id,
       }));
@@ -117,26 +106,8 @@ export default function MoviesPage({
     const clean = String(city || '').trim();
     if (!clean) return;
     onSelectCity(clean);
-    setSelectedTheaterId('all');
     setCustomCityInput('');
     setCityPickerOpen(false);
-  };
-
-  const getShowAvailability = (theaterId, auditoriumId, movieId, time) => {
-    const base = buildAuditoriumSeats(
-      auditoriumId,
-      movieId,
-      time,
-      theaterId,
-      selectedDateId
-    );
-    const showKey = `${theaterId}-${selectedDateId}-${movieId}-${time}`;
-    const extraBooked = bookedSeatIdsByShow[showKey] || new Set();
-    const availableCount = base.filter(
-      (s) => !s.isOccupied && !extraBooked.has(s.id)
-    ).length;
-    const minPrice = Math.min(...base.map((s) => s.price));
-    return { availableCount, minPrice };
   };
 
   const query = searchQuery.trim().toLowerCase();
@@ -169,88 +140,6 @@ export default function MoviesPage({
     });
   }, [movies, cityTheaterIds, selected3DFilter, query]);
 
-  // Filtered Showtimes by Theater (BookMyShow theater rows — includes ALL city theaters)
-  const theaterScheduleList = useMemo(() => {
-    return cityTheaters
-      .filter((t) => selectedTheaterId === 'all' || t.id === selectedTheaterId)
-      .map((theater, tIdx) => {
-        const items = [];
-        const hasExplicitImax = (theater.amenities || []).some((a) => /imax|pcx/i.test(a));
-        const hasExplicit4dx = (theater.amenities || []).some((a) => /4dx/i.test(a));
-        const defaultAudiForTheater = hasExplicitImax ? 'imax' : hasExplicit4dx ? 'standard' : 'dolby';
-
-        movies.forEach((movie) => {
-          if (selectedMovieFilter !== 'all' && movie.id !== selectedMovieFilter) {
-            return;
-          }
-          if (
-            selected3DFilter !== 'all' &&
-            !(movie.supported3DFormats || []).includes(selected3DFilter)
-          ) {
-            return;
-          }
-
-          const matchingScreenings = (movie.screenings || []).filter(
-            (scr) => scr.theaterId === theater.id
-          );
-          const effectiveScreenings =
-            matchingScreenings.length > 0
-              ? matchingScreenings
-              : [
-                  {
-                    theaterId: theater.id,
-                    auditoriumId:
-                      tIdx % 2 === 0 ? movie.auditoriumId || defaultAudiForTheater : defaultAudiForTheater,
-                    language: movie.languages?.[0] || 'Hindi / English',
-                    times: movie.showtimes || ['4:30 PM', '7:30 PM', '10:30 PM'],
-                  },
-                ];
-
-          effectiveScreenings.forEach((scr) => {
-            const auditorium = AUDITORIUMS[scr.auditoriumId] || AUDITORIUMS.imax;
-            if (
-              selectedFormat !== 'all' &&
-              auditorium.shortFormat !== selectedFormat
-            ) {
-              return;
-            }
-            if (query) {
-              const matchesMovie =
-                movie.title.toLowerCase().includes(query) ||
-                movie.genre.toLowerCase().includes(query);
-              const matchesTheater =
-                theater.name.toLowerCase().includes(query) ||
-                theater.location.toLowerCase().includes(query);
-              if (!matchesMovie && !matchesTheater) return;
-            }
-            items.push({
-              movie,
-              auditorium,
-              language: scr.language,
-              times: scr.times,
-            });
-          });
-        });
-        return { theater, items };
-      })
-      .filter((entry) => entry.items.length > 0);
-  }, [
-    movies,
-    cityTheaters,
-    selectedTheaterId,
-    selectedMovieFilter,
-    selectedFormat,
-    selected3DFilter,
-    query,
-  ]);
-
-  const activeDate =
-    SHOW_DATES.find((d) => d.id === selectedDateId) || SHOW_DATES[0];
-  const focusedMovieObj =
-    selectedMovieFilter !== 'all'
-      ? movies.find((m) => m.id === selectedMovieFilter)
-      : null;
-
   const handleOpenMovieDetails = (movieId) => {
     const found = movies.find((m) => m.id === movieId);
     if (found) setDetailMovie(found);
@@ -266,7 +155,6 @@ export default function MoviesPage({
   const nextSlide =
     heroSlides[(activeSlide + 1) % heroSlides.length];
 
-  const formats = ['all', 'IMAX 3D', 'RealD 3D', '4DX'];
   const threeDFilters = ['all', 'IMAX 3D', 'RealD 3D', '4DX'];
 
   return (
@@ -279,8 +167,7 @@ export default function MoviesPage({
               type="button"
               className="bms-logo"
               onClick={() => {
-                setSelectedMovieFilter('all');
-                setSelectedTheaterId('all');
+                setSelected3DFilter('all');
                 setSearchQuery('');
               }}
             >
@@ -293,7 +180,7 @@ export default function MoviesPage({
               <Search size={16} />
               <input
                 type="text"
-                placeholder="Search movies, cinemas, 3D..."
+                placeholder="Search movies, genres, 3D..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -471,11 +358,7 @@ export default function MoviesPage({
             <button
               type="button"
               className={selected3DFilter === 'all' ? 'active' : ''}
-              onClick={() => {
-                setSelected3DFilter('all');
-                setSelectedFormat('all');
-                setSelectedMovieFilter('all');
-              }}
+              onClick={() => setSelected3DFilter('all')}
             >
               All 3D Movies
             </button>
@@ -499,14 +382,6 @@ export default function MoviesPage({
               onClick={() => setSelected3DFilter('4DX')}
             >
               4DX
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                showtimesRef.current?.scrollIntoView({ behavior: 'smooth' })
-              }
-            >
-              Showtimes
             </button>
             <button
               type="button"
@@ -664,23 +539,13 @@ export default function MoviesPage({
               </h2>
             </div>
 
-            {selectedMovieFilter !== 'all' ? (
+            {selected3DFilter !== 'all' && (
               <button
                 type="button"
                 className="bms-see-all"
-                onClick={() => setSelectedMovieFilter('all')}
+                onClick={() => setSelected3DFilter('all')}
               >
                 Show All Movies ›
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="bms-see-all"
-                onClick={() =>
-                  showtimesRef.current?.scrollIntoView({ behavior: 'smooth' })
-                }
-              >
-                See Showtimes ›
               </button>
             )}
           </div>
@@ -691,240 +556,44 @@ export default function MoviesPage({
                 <div key={n} className="poster-skeleton shimmer" />
               ))}
             </div>
+          ) : visibleMovies.length === 0 ? (
+            <div className="bms-empty-box">
+              No movies match your search or format filter in {selectedCity}.
+            </div>
           ) : (
             <div className="bms-poster-grid">
-              {visibleMovies.map((m, idx) => {
-                const isSelected = selectedMovieFilter === m.id;
-                return (
-                  <article
-                    key={m.id}
-                    className={`bms-poster-card ${isSelected ? 'selected' : ''}`}
-                    onClick={() => handleSelectPoster(m.id)}
-                  >
-                    <div className="bms-poster-frame">
-                      <MoviePosterArt movie={m} />
-                      {idx < 2 && <span className="bms-promoted-tag">PROMOTED</span>}
-                      <span className="bms-3d-badge">
-                        3D {Number(m.depthScore || 8.8).toFixed(1)}
-                      </span>
-                      <div className="bms-poster-stats">
-                        <span>
-                          <Heart size={12} fill="#f84464" color="#f84464" />
-                          <b>{m.likesPct || 92}%</b>
-                        </span>
-                        <small>{(m.supported3DFormats || ['IMAX 3D'])[0]}</small>
-                      </div>
-                    </div>
-
-                    <div className="bms-poster-meta">
-                      <h3>{m.title}</h3>
-                      <p>{m.genre}</p>
-                      <small>
-                        {m.rating} • {(m.supported3DFormats || ['3D']).join(' · ')}
-                      </small>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* BookMyShow Showtimes Matrix by Cinema */}
-        <section ref={showtimesRef} className="bms-section bms-showtimes-section">
-          <div className="bms-showtimes-header">
-            <div>
-              <h2>
-                {focusedMovieObj
-                  ? `${focusedMovieObj.title} — Showtimes in ${selectedCity} (${theaterScheduleList.length})`
-                  : `Cinemas & Showtimes in ${selectedCity} (${theaterScheduleList.length})`}
-              </h2>
-              <p>
-                Tap any green showtime to enter the 3D auditorium and try any chair before booking.
-              </p>
-            </div>
-
-            {focusedMovieObj && (
-              <button
-                type="button"
-                className="bms-clear-filter"
-                onClick={() => setSelectedMovieFilter('all')}
-              >
-                Showing: {focusedMovieObj.title} <X size={13} />
-              </button>
-            )}
-          </div>
-
-          {/* Quick Movie Filter Pills */}
-          <div className="bms-movie-pills-bar">
-            <button
-              type="button"
-              className={`bms-movie-pill ${selectedMovieFilter === 'all' ? 'active' : ''}`}
-              onClick={() => setSelectedMovieFilter('all')}
-            >
-              All Movies
-            </button>
-            {visibleMovies.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`bms-movie-pill ${selectedMovieFilter === m.id ? 'active' : ''}`}
-                onClick={() => setSelectedMovieFilter(m.id)}
-              >
-                {m.title}
-              </button>
-            ))}
-          </div>
-
-          {/* Date + Cinema + Format Strip */}
-          <div className="bms-filter-strip">
-            <div className="bms-date-strip">
-              {SHOW_DATES.map((d) => {
-                const parts = d.sub.split(' ');
-                return (
-                  <button
-                    key={d.id}
-                    type="button"
-                    className={`bms-date-tile ${selectedDateId === d.id ? 'active' : ''}`}
-                    onClick={() => setSelectedDateId(d.id)}
-                  >
-                    <small>{d.label.split(',')[0]}</small>
-                    <strong>{parts[0] || d.sub}</strong>
-                    <span>{parts[1] || ''}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="bms-filter-right">
-              <div className="bms-chip-scroll">
-                <button
-                  type="button"
-                  className={`bms-chip ${selectedTheaterId === 'all' ? 'active' : ''}`}
-                  onClick={() => setSelectedTheaterId('all')}
+              {visibleMovies.map((m, idx) => (
+                <article
+                  key={m.id}
+                  className="bms-poster-card"
+                  onClick={() => handleSelectPoster(m.id)}
                 >
-                  All Cinemas
-                </button>
-                {cityTheaters.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`bms-chip ${selectedTheaterId === t.id ? 'active' : ''}`}
-                    onClick={() => setSelectedTheaterId(t.id)}
-                  >
-                    {t.name.length > 26 ? `${t.chain}: ${t.location.split(',')[0]}` : t.name}
-                  </button>
-                ))}
-              </div>
-
-              <div className="bms-chip-scroll">
-                {formats.map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    className={`bms-chip subtle ${selectedFormat === fmt ? 'active' : ''}`}
-                    onClick={() => setSelectedFormat(fmt)}
-                  >
-                    {fmt === 'all' ? 'All Formats' : fmt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Theater Rows */}
-          <div className="bms-theater-list">
-            {theaterScheduleList.length === 0 ? (
-              <div className="bms-empty-box">
-                No showtimes match your filters in {selectedCity}. Try clearing format or cinema filters.
-              </div>
-            ) : (
-              theaterScheduleList.map(({ theater, items }) => (
-                <article key={theater.id} className="bms-theater-card">
-                  <div className="bms-theater-top">
-                    <div className="bms-theater-title">
-                      <Heart size={15} className="bms-theater-heart" />
-                      <div>
-                        <h3>{theater.name}</h3>
-                        <span className="bms-theater-loc">
-                          <MapPin size={12} /> {theater.location} • {theater.distance}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="bms-theater-perks">
-                      <span className="bms-perk mticket">
-                        <Smartphone size={12} />
-                        M-Ticket
+                  <div className="bms-poster-frame">
+                    <MoviePosterArt movie={m} />
+                    {idx < 2 && <span className="bms-promoted-tag">PROMOTED</span>}
+                    <span className="bms-3d-badge">
+                      3D {Number(m.depthScore || 8.8).toFixed(1)}
+                    </span>
+                    <div className="bms-poster-stats">
+                      <span>
+                        <Heart size={12} fill="#f84464" color="#f84464" />
+                        <b>{m.likesPct || 92}%</b>
                       </span>
-                      <span className="bms-perk fnb">
-                        <Utensils size={12} />
-                        Food &amp; Beverage
-                      </span>
+                      <small>{(m.supported3DFormats || ['IMAX 3D'])[0]}</small>
                     </div>
                   </div>
 
-                  <div className="bms-theater-shows">
-                    {items.map(({ movie, auditorium, language, times }) => (
-                      <div
-                        key={`${theater.id}-${movie.id}-${auditorium.id}`}
-                        className="bms-show-row"
-                      >
-                        <div className="bms-show-movie">
-                          <div className="bms-mini-poster">
-                            <MoviePosterArt movie={movie} />
-                          </div>
-                          <div>
-                            <strong>{movie.title}</strong>
-                            <small>
-                              {movie.rating} • {language || 'Hindi'} • {auditorium.name}
-                            </small>
-                          </div>
-                        </div>
-
-                        <div className="bms-time-grid">
-                          {times.map((time) => {
-                            const { availableCount, minPrice } = getShowAvailability(
-                              theater.id,
-                              auditorium.id,
-                              movie.id,
-                              time
-                            );
-                            const fillingFast = availableCount < 55;
-                            return (
-                              <button
-                                key={time}
-                                type="button"
-                                className={`bms-time-btn ${fillingFast ? 'fast' : 'available'}`}
-                                onClick={() =>
-                                  onSelectScreening({
-                                    movie,
-                                    theater,
-                                    auditoriumId: auditorium.id,
-                                    showtime: time,
-                                    dateId: selectedDateId,
-                                    dateLabel: activeDate.label,
-                                  })
-                                }
-                              >
-                                <span className="bms-time-val">{time}</span>
-                                <span className="bms-time-sub">
-                                  {auditorium.shortFormat} • {formatINR(minPrice)}+
-                                </span>
-                                <span className="bms-time-avail">
-                                  {availableCount} seats
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
+                  <div className="bms-poster-meta">
+                    <h3>{m.title}</h3>
+                    <p>{m.genre}</p>
+                    <small>
+                      {m.rating} • {(m.supported3DFormats || ['3D']).join(' · ')}
+                    </small>
                   </div>
                 </article>
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
       </main>
 
@@ -936,7 +605,7 @@ export default function MoviesPage({
             <span className="bms-logo-text">show</span>
           </div>
           <p>
-            PVR ICON • INOX Megaplex • Cinépolis • AMB Cinemas — Live 3D Seat Preview powered by Three.js &amp; Firestore
+            CineMyShow 3D — Live 3D Seat Preview powered by Three.js &amp; Cloud Firestore
           </p>
         </div>
       </footer>
@@ -967,6 +636,7 @@ export default function MoviesPage({
           city={selectedCity}
           dateId={selectedDateId}
           theaters={theaters}
+          bookedSeatIdsByShow={bookedSeatIdsByShow}
           onClose={() => setDetailMovie(null)}
           onSelectShowtime={(selection) => {
             setDetailMovie(null);

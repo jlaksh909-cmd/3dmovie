@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Play,
@@ -11,9 +11,18 @@ import {
   AlertTriangle,
   ExternalLink,
   Layers,
+  Calendar,
+  Users,
+  ArrowRight,
+  Film,
 } from 'lucide-react';
 import { fetchMovieDetails, fetchShowtimes, isStaticHostingWithoutBackend } from '../utils/api';
-import { SHOW_DATES, AUDITORIUMS, formatINR } from '../data/theaterData';
+import {
+  SHOW_DATES,
+  AUDITORIUMS,
+  buildAuditoriumSeats,
+  formatINR,
+} from '../data/theaterData';
 import MoviePosterArt from './MoviePosterArt';
 
 function formatToAuditoriumId(formatName = '') {
@@ -21,6 +30,42 @@ function formatToAuditoriumId(formatName = '') {
   if (lower.includes('imax')) return 'imax';
   if (lower.includes('4dx')) return 'standard';
   return 'dolby';
+}
+
+function normalizeShowtimeLabel(t = '') {
+  const m = String(t).trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!m) return String(t).trim();
+  const hh = Number(m[1]);
+  const mm = m[2];
+  const ap = (m[3] || '').toUpperCase();
+  return ap ? `${hh}:${mm} ${ap}` : `${hh}:${mm}`;
+}
+
+function parseTimeMinutes(t = '') {
+  const m = String(t).trim().match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!m) return 9999;
+  let hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const ap = (m[3] || '').toUpperCase();
+  if (ap === 'PM' && hh !== 12) hh += 12;
+  if (ap === 'AM' && hh === 12) hh = 0;
+  return hh * 60 + mm;
+}
+
+const TIME_WINDOWS = [
+  { id: 'all', label: 'All Shows' },
+  { id: 'morning', label: 'Morning' },
+  { id: 'afternoon', label: 'Afternoon' },
+  { id: 'evening', label: 'Evening' },
+  { id: 'night', label: 'Night' },
+];
+
+function getTimeWindowId(mins) {
+  if (mins >= 9999) return 'evening';
+  if (mins < 720) return 'morning';
+  if (mins < 960) return 'afternoon';
+  if (mins < 1200) return 'evening';
+  return 'night';
 }
 
 function buildFallbackCityShowtimes(movie, theaters = [], city = 'Mumbai', dateLabel = 'Today') {
@@ -67,6 +112,7 @@ export default function MovieDetailsModal({
   city,
   dateId,
   theaters,
+  bookedSeatIdsByShow = {},
   onClose,
   onSelectShowtime,
 }) {
@@ -77,12 +123,26 @@ export default function MovieDetailsModal({
   const [showtimesError, setShowtimesError] = useState('');
   const [showTrailerPlayer, setShowTrailerPlayer] = useState(false);
 
-  const activeDate = SHOW_DATES.find((d) => d.id === dateId) || SHOW_DATES[0];
+  const [selectedDateId, setSelectedDateId] = useState(dateId || SHOW_DATES[0].id);
+  const [selectedTime, setSelectedTime] = useState(null);
+  const [selectedWindow, setSelectedWindow] = useState(null);
+  const [cardTimeOverrides, setCardTimeOverrides] = useState({});
+  const [seatCount, setSeatCount] = useState(2);
+
+  const revealedContentRef = useRef(null);
+
+  const activeDate = SHOW_DATES.find((d) => d.id === selectedDateId) || SHOW_DATES[0];
 
   useEffect(() => {
     if (!movie) return;
     setDetails(movie);
     setShowTrailerPlayer(false);
+    setSelectedDateId(dateId || SHOW_DATES[0].id);
+    setSelectedTime(null);
+    setSelectedWindow(null);
+    setCardTimeOverrides({});
+    setSeatCount(2);
+
     if (isStaticHostingWithoutBackend()) {
       setLoadingDetails(false);
       return undefined;
@@ -131,7 +191,6 @@ export default function MovieDetailsModal({
         setShowtimesData(res);
       })
       .catch(() => {
-        // Fall back seamlessly to local city multiplex showtimes
         setShowtimesData(
           buildFallbackCityShowtimes(movie, theaters, city, activeDate.label)
         );
@@ -145,6 +204,162 @@ export default function MovieDetailsModal({
     loadShowtimes();
   }, [loadShowtimes]);
 
+  const theaterList = showtimesData?.theaters || [];
+
+  // Unique chronological showtimes available across city theaters
+  const availableTimes = useMemo(() => {
+    const map = new Map();
+    theaterList.forEach((th) => {
+      (th.formats || []).forEach((fmt) => {
+        (fmt.times || []).forEach((t) => {
+          const norm = normalizeShowtimeLabel(t);
+          if (norm && !map.has(norm)) {
+            map.set(norm, norm);
+          }
+        });
+      });
+    });
+    return Array.from(map.values()).sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
+  }, [theaterList]);
+
+  const availableWindowIds = useMemo(() => {
+    const winSet = new Set(['all']);
+    availableTimes.forEach((t) => {
+      winSet.add(getTimeWindowId(parseTimeMinutes(t)));
+    });
+    return TIME_WINDOWS.filter((w) => winSet.has(w.id));
+  }, [availableTimes]);
+
+  const hasPickedSchedule = Boolean(selectedTime || selectedWindow);
+
+  // Available theater + format slots matching the selected date, time/window, and requested seatCount
+  const matchingTheatersForSlot = useMemo(() => {
+    if (!hasPickedSchedule || !movie) return [];
+    const results = [];
+    const targetMins = selectedTime ? parseTimeMinutes(selectedTime) : null;
+    const targetWin = selectedWindow || (targetMins !== null ? getTimeWindowId(targetMins) : 'all');
+
+    theaterList.forEach((th, idx) => {
+      const cleanName = (th.theaterName || '').trim().toLowerCase();
+      const matchedTheater =
+        theaters.find((t) => t.id === th.theaterId) ||
+        theaters.find((t) => cleanName && t.name.trim().toLowerCase() === cleanName) || {
+          id: th.theaterId || `venue-${city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+          city,
+          chain: (th.theaterName || 'Cinema').split(/[:\s]/)[0],
+          name: th.theaterName,
+          location: th.address || city,
+          distance: '2.5 km',
+          amenities: ['3D Preview', 'M-Ticket'],
+        };
+
+      (th.formats || []).forEach((fmt, fmtIdx) => {
+        const fmtTimes = Array.from(
+          new Set((fmt.times || []).map((t) => normalizeShowtimeLabel(t)).filter(Boolean))
+        ).sort((a, b) => parseTimeMinutes(a) - parseTimeMinutes(b));
+        if (fmtTimes.length === 0) return;
+
+        let slotTimes = fmtTimes;
+        let isExactMatch = false;
+        let matchRank = 0;
+        let defaultTime = fmtTimes[0];
+
+        if (selectedWindow && selectedWindow !== 'all') {
+          const inWin = fmtTimes.filter((t) => getTimeWindowId(parseTimeMinutes(t)) === selectedWindow);
+          if (inWin.length === 0) return;
+          slotTimes = inWin;
+          defaultTime = inWin[0];
+          isExactMatch = true;
+        } else if (selectedTime && targetMins !== null) {
+          const exactTime = fmtTimes.find((t) => parseTimeMinutes(t) === targetMins);
+          const sortedByCloseness = [...fmtTimes].sort(
+            (a, b) => Math.abs(parseTimeMinutes(a) - targetMins) - Math.abs(parseTimeMinutes(b) - targetMins)
+          );
+          const nearestTime = sortedByCloseness[0];
+          const minDiff = Math.abs(parseTimeMinutes(nearestTime) - targetMins);
+          const sameWindowTimes = fmtTimes.filter(
+            (t) => getTimeWindowId(parseTimeMinutes(t)) === targetWin
+          );
+
+          if (exactTime) {
+            isExactMatch = true;
+            matchRank = 0;
+            defaultTime = exactTime;
+            slotTimes = [exactTime, ...fmtTimes.filter((t) => t !== exactTime)].slice(0, 4);
+          } else if (minDiff <= 180 || sameWindowTimes.length > 0) {
+            matchRank = 1 + Math.round(minDiff / 30);
+            defaultTime = nearestTime;
+            slotTimes = sortedByCloseness.slice(0, 4).sort(
+              (a, b) => parseTimeMinutes(a) - parseTimeMinutes(b)
+            );
+          } else {
+            matchRank = 20 + Math.round(minDiff / 60);
+            defaultTime = nearestTime;
+            slotTimes = sortedByCloseness.slice(0, 3).sort(
+              (a, b) => parseTimeMinutes(a) - parseTimeMinutes(b)
+            );
+          }
+        } else {
+          slotTimes = fmtTimes.slice(0, 4);
+        }
+
+        const cardKey = `${matchedTheater.id}-${fmt.formatName}-${idx}-${fmtIdx}`;
+        const chosenTime =
+          cardTimeOverrides[cardKey] && slotTimes.includes(cardTimeOverrides[cardKey])
+            ? cardTimeOverrides[cardKey]
+            : defaultTime;
+
+        const auditoriumId = formatToAuditoriumId(fmt.formatName);
+        const auditorium = AUDITORIUMS[auditoriumId] || AUDITORIUMS.imax;
+        const baseSeats = buildAuditoriumSeats(
+          auditorium.id,
+          movie.id,
+          chosenTime,
+          matchedTheater.id,
+          selectedDateId
+        );
+        const showKey = `${matchedTheater.id}-${selectedDateId}-${movie.id}-${chosenTime}`;
+        const bookedSet = bookedSeatIdsByShow[showKey] || new Set();
+        const availableSeatsCount = baseSeats.filter(
+          (s) => !s.isOccupied && !bookedSet.has(s.id)
+        ).length;
+        const minPrice = Math.min(...auditorium.rows.map((r) => r.price));
+
+        if (availableSeatsCount >= seatCount) {
+          results.push({
+            key: cardKey,
+            theater: matchedTheater,
+            theaterName: th.theaterName || matchedTheater.name,
+            address: th.address || matchedTheater.location || city,
+            formatName: fmt.formatName,
+            auditoriumId,
+            auditoriumName: auditorium.name,
+            availableSeatsCount,
+            minPrice,
+            slotTimes,
+            chosenTime,
+            isExactMatch,
+            matchRank,
+          });
+        }
+      });
+    });
+
+    return results.sort((a, b) => a.matchRank - b.matchRank);
+  }, [
+    hasPickedSchedule,
+    selectedTime,
+    selectedWindow,
+    movie,
+    theaterList,
+    theaters,
+    city,
+    selectedDateId,
+    bookedSeatIdsByShow,
+    seatCount,
+    cardTimeOverrides,
+  ]);
+
   if (!movie) return null;
 
   const activeMovie = details || movie;
@@ -152,29 +367,33 @@ export default function MovieDetailsModal({
   const depthPct = Math.min(100, Math.max(0, ((depthScore - 7.0) / 3.0) * 100));
   const formats3D = activeMovie.supported3DFormats || ['IMAX 3D', 'RealD 3D'];
 
-  const handlePickSlot = (th, formatName, time) => {
-    const auditoriumId = formatToAuditoriumId(formatName);
-    const matchedTheater =
-      theaters.find((t) => t.id === th.theaterId) ||
-      theaters.find((t) =>
-        t.name.toLowerCase().includes((th.theaterName || '').toLowerCase().slice(0, 10))
-      ) || {
-        id: th.theaterId || `venue-${city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-        city,
-        chain: (th.theaterName || 'Cinema').split(/[:\s]/)[0],
-        name: th.theaterName,
-        location: th.address || city,
-        distance: '2.5 km',
-        amenities: [formatName, '3D Preview', 'M-Ticket'],
-      };
+  const handlePickTime = (time) => {
+    setSelectedTime(time);
+    setSelectedWindow(null);
+    setCardTimeOverrides({});
+    window.setTimeout(() => {
+      revealedContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
 
+  const handlePickWindow = (winId) => {
+    setSelectedWindow(winId);
+    setSelectedTime(null);
+    setCardTimeOverrides({});
+    window.setTimeout(() => {
+      revealedContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const handleSelectTheater = (item, timeOverride = null) => {
     onSelectShowtime({
       movie: activeMovie,
-      theater: matchedTheater,
-      auditoriumId,
-      showtime: time,
-      dateId,
+      theater: item.theater,
+      auditoriumId: item.auditoriumId,
+      showtime: timeOverride || item.chosenTime || selectedTime || '7:00 PM',
+      dateId: selectedDateId,
       dateLabel: activeDate.label,
+      seatCount,
     });
   };
 
@@ -193,7 +412,7 @@ export default function MovieDetailsModal({
           <X size={18} />
         </button>
 
-        {/* Backdrop & Hero */}
+        {/* Compact Movie Header + Theaters Where Available */}
         <div
           className="details-hero"
           style={{
@@ -210,178 +429,325 @@ export default function MovieDetailsModal({
             <div className="details-hero-copy">
               <div className="details-badge-row">
                 <span className="details-cert">{activeMovie.rating}</span>
-                <span>{activeMovie.duration}</span>
-                <span>•</span>
-                <span>{(activeMovie.languages || ['English']).join(', ')}</span>
+                <span>{formats3D.join(' • ')}</span>
                 {loadingDetails && <span className="details-syncing">Syncing TMDB…</span>}
               </div>
 
               <h2>{activeMovie.title}</h2>
               <p className="details-genre">{activeMovie.genre}</p>
-              <p className="details-overview">
-                {activeMovie.overview || activeMovie.tagline}
-              </p>
 
-              {/* 3D Experience Meter */}
-              <div className="depth-meter-card">
-                <div className="depth-meter-head">
-                  <span className="depth-meter-label">
-                    <Sparkles size={14} className="gold-text" />
-                    <span>3D Experience Meter</span>
-                  </span>
-                  <strong className="depth-score-val">{depthScore.toFixed(1)} / 10</strong>
-                </div>
-                <div className="depth-meter-bar-track">
-                  <div
-                    className="depth-meter-bar-fill"
-                    style={{ width: `${depthPct}%` }}
-                  />
-                </div>
-                <div className="depth-formats-row">
-                  {formats3D.map((fmt) => (
-                    <span key={fmt} className="depth-format-chip">
-                      <Layers size={11} />
-                      {fmt}
-                    </span>
-                  ))}
-                  <span className="depth-hint">
-                    Best 3D Zone: Rows F–I Center
-                  </span>
-                </div>
-              </div>
-
-              <div className="details-actions-row">
-                <span className="details-likes">
-                  <Heart size={14} fill="#ff506d" color="#ff506d" />
-                  <strong>{activeMovie.likesPct || 90}%</strong> ({activeMovie.votesLabel})
+              {/* Show which theaters in the city are playing this movie right away */}
+              <div className="details-theaters-preview">
+                <span className="details-preview-label">
+                  <MapPin size={12} /> Available at theaters in {city}:
                 </span>
-
-                {activeMovie.trailerKey ? (
-                  <button
-                    type="button"
-                    className="details-trailer-btn"
-                    onClick={() => setShowTrailerPlayer((v) => !v)}
-                  >
-                    <Play size={14} />
-                    <span>{showTrailerPlayer ? 'Hide Trailer' : 'Watch Official Trailer'}</span>
-                  </button>
-                ) : activeMovie.trailerUrl ? (
-                  <a
-                    href={activeMovie.trailerUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="details-trailer-btn"
-                  >
-                    <ExternalLink size={14} />
-                    <span>Trailer</span>
-                  </a>
-                ) : null}
+                {loadingShowtimes ? (
+                  <small className="details-syncing">Checking cinemas…</small>
+                ) : (
+                  <div className="details-theater-chips">
+                    {theaterList.map((th, i) => (
+                      <span key={`${th.theaterName}-${i}`} className="details-theater-chip">
+                        {th.theaterName}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-
-              {Array.isArray(activeMovie.cast) && activeMovie.cast.length > 0 && (
-                <div className="details-cast-row">
-                  <small>Cast:</small>
-                  {activeMovie.cast.slice(0, 4).map((actor) => (
-                    <span key={actor} className="details-cast-chip">
-                      {actor}
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         </div>
 
-        {/* Embedded YouTube Trailer if toggled */}
-        {showTrailerPlayer && activeMovie.trailerKey && (
-          <div className="details-trailer-embed">
-            <iframe
-              src={`https://www.youtube.com/embed/${activeMovie.trailerKey}?autoplay=1`}
-              title={`${activeMovie.title} Trailer`}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </div>
-        )}
-
-        {/* Live Showtimes Section (/api/showtimes) */}
+        {/* Step 1: Date & Time Selection */}
         <div className="details-showtimes-body">
-          <div className="details-showtimes-head">
-            <div>
-              <h3>Showtimes in {city} • {activeDate.label}</h3>
-              <small>
-                {showtimesData?.source === 'serpapi'
-                  ? `Live Google Showtimes ${showtimesData.cached ? '(6h cached)' : ''}`
-                  : 'Verified Multiplex Schedule (Rows A–K 3D Preview Ready)'}
-              </small>
-            </div>
+          <div className="details-step-section">
+            <div className="details-showtimes-head">
+              <div>
+                <h3>
+                  <Calendar size={15} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />
+                  Select Date &amp; Showtime
+                </h3>
+                <small>
+                  {showtimesData?.source === 'serpapi'
+                    ? `Live Google Showtimes in ${city} ${showtimesData.cached ? '(cached)' : ''}`
+                    : `Pick a date and showtime in ${city}`}
+                </small>
+              </div>
 
-            <button
-              type="button"
-              className="details-refresh-btn"
-              onClick={loadShowtimes}
-              disabled={loadingShowtimes}
-            >
-              <RefreshCw size={13} className={loadingShowtimes ? 'spin' : ''} />
-              <span>Refresh</span>
-            </button>
-          </div>
-
-          {loadingShowtimes ? (
-            <div className="showtime-skeleton-list">
-              {[1, 2].map((n) => (
-                <div key={n} className="skeleton-card shimmer" />
-              ))}
-            </div>
-          ) : showtimesError ? (
-            <div className="details-error-box">
-              <AlertTriangle size={16} />
-              <span>{showtimesError}</span>
-              <button type="button" onClick={loadShowtimes}>
-                Retry
+              <button
+                type="button"
+                className="details-refresh-btn"
+                onClick={loadShowtimes}
+                disabled={loadingShowtimes}
+              >
+                <RefreshCw size={13} className={loadingShowtimes ? 'spin' : ''} />
+                <span>Refresh</span>
               </button>
             </div>
+
+            <div className="bms-date-strip details-date-strip">
+              {SHOW_DATES.map((d) => {
+                const parts = d.sub.split(' ');
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    className={`bms-date-tile ${selectedDateId === d.id ? 'active' : ''}`}
+                    onClick={() => setSelectedDateId(d.id)}
+                  >
+                    <small>{d.label.split(',')[0]}</small>
+                    <strong>{parts[0] || d.sub}</strong>
+                    <span>{parts[1] || ''}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {loadingShowtimes ? (
+              <div className="showtime-skeleton-list">
+                <div className="skeleton-card shimmer" />
+              </div>
+            ) : showtimesError ? (
+              <div className="details-error-box">
+                <AlertTriangle size={16} />
+                <span>{showtimesError}</span>
+                <button type="button" onClick={loadShowtimes}>
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="details-window-pills">
+                  {availableWindowIds.map((win) => (
+                    <button
+                      key={win.id}
+                      type="button"
+                      className={`details-window-pill ${selectedWindow === win.id ? 'active' : ''}`}
+                      onClick={() => handlePickWindow(win.id)}
+                    >
+                      {win.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="details-times-grid">
+                  {availableTimes.map((time) => (
+                    <button
+                      key={time}
+                      type="button"
+                      className={`details-time-chip ${selectedTime === time ? 'active' : ''}`}
+                      onClick={() => handlePickTime(time)}
+                    >
+                      <Clock size={13} />
+                      <span>{time}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+
+          {!hasPickedSchedule ? (
+            <div className="details-locked-prompt">
+              <Film size={16} />
+              <span>
+                Click a <b>date</b> and <b>time slot or showtime</b> above to reveal cast members, full movie info, choose your seat count, and see all available theaters.
+              </span>
+            </div>
           ) : (
-            <div className="details-theaters-list">
-              {(showtimesData?.theaters || []).map((th, idx) => (
-                <div key={`${th.theaterName}-${idx}`} className="details-theater-item">
-                  <div className="details-theater-meta">
-                    <strong>{th.theaterName}</strong>
-                    <span>
-                      <MapPin size={12} /> {th.address || city}
+            <div ref={revealedContentRef} className="details-revealed-flow">
+              {/* Step 2: Cast Members & All Movie Info */}
+              <section className="details-step-section details-info-card">
+                <div className="details-info-meta-bar">
+                  <span className="details-likes">
+                    <Heart size={14} fill="#ff506d" color="#ff506d" />
+                    <strong>{activeMovie.likesPct || 90}%</strong> ({activeMovie.votesLabel})
+                  </span>
+                  <span>•</span>
+                  <span>{activeMovie.duration}</span>
+                  <span>•</span>
+                  <span>{(activeMovie.languages || ['English']).join(', ')}</span>
+                </div>
+
+                <p className="details-overview">
+                  {activeMovie.overview || activeMovie.tagline}
+                </p>
+
+                {Array.isArray(activeMovie.cast) && activeMovie.cast.length > 0 && (
+                  <div className="details-cast-row">
+                    <small>Cast Members:</small>
+                    {activeMovie.cast.map((actor) => (
+                      <span key={actor} className="details-cast-chip">
+                        {actor}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="depth-meter-card" style={{ marginTop: 12 }}>
+                  <div className="depth-meter-head">
+                    <span className="depth-meter-label">
+                      <Sparkles size={14} className="gold-text" />
+                      <span>3D Experience Meter</span>
+                    </span>
+                    <strong className="depth-score-val">{depthScore.toFixed(1)} / 10</strong>
+                  </div>
+                  <div className="depth-meter-bar-track">
+                    <div
+                      className="depth-meter-bar-fill"
+                      style={{ width: `${depthPct}%` }}
+                    />
+                  </div>
+                  <div className="depth-formats-row">
+                    {formats3D.map((fmt) => (
+                      <span key={fmt} className="depth-format-chip">
+                        <Layers size={11} />
+                        {fmt}
+                      </span>
+                    ))}
+                    <span className="depth-hint">
+                      Best 3D Zone: Rows F–I Center
                     </span>
                   </div>
+                </div>
 
-                  <div className="details-formats-stack">
-                    {(th.formats || []).map((fmt) => {
-                      const aud =
-                        AUDITORIUMS[formatToAuditoriumId(fmt.formatName)] ||
-                        AUDITORIUMS.imax;
-                      const minPrice = Math.min(...aud.rows.map((r) => r.price));
-                      return (
-                        <div key={fmt.formatName} className="details-format-row">
-                          <span className="details-format-badge">{fmt.formatName}</span>
-                          <div className="details-time-chips">
-                            {(fmt.times || []).map((t) => (
-                              <button
-                                key={`${fmt.formatName}-${t}`}
-                                type="button"
-                                className="bms-time-btn available compact"
-                                onClick={() => handlePickSlot(th, fmt.formatName, t)}
+                <div className="details-actions-row" style={{ marginTop: 12, marginBottom: 0 }}>
+                  {activeMovie.trailerKey ? (
+                    <button
+                      type="button"
+                      className="details-trailer-btn"
+                      onClick={() => setShowTrailerPlayer((v) => !v)}
+                    >
+                      <Play size={14} />
+                      <span>{showTrailerPlayer ? 'Hide Trailer' : 'Watch Official Trailer'}</span>
+                    </button>
+                  ) : activeMovie.trailerUrl ? (
+                    <a
+                      href={activeMovie.trailerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="details-trailer-btn"
+                    >
+                      <ExternalLink size={14} />
+                      <span>Watch Trailer</span>
+                    </a>
+                  ) : null}
+                </div>
+
+                {showTrailerPlayer && activeMovie.trailerKey && (
+                  <div className="details-trailer-embed" style={{ marginTop: 12 }}>
+                    <iframe
+                      src={`https://www.youtube.com/embed/${activeMovie.trailerKey}?autoplay=1`}
+                      title={`${activeMovie.title} Trailer`}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Step 3: How Many Seats? */}
+              <section className="details-step-section details-seat-count-card">
+                <div className="details-seat-count-head">
+                  <div>
+                    <h3>
+                      <Users size={15} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 6 }} />
+                      How Many Seats?
+                    </h3>
+                    <small>Pick number of tickets for {activeDate.label} at {selectedTime}</small>
+                  </div>
+                  <span className="details-seat-count-badge">{seatCount} {seatCount === 1 ? 'Seat' : 'Seats'}</span>
+                </div>
+
+                <div className="details-seat-count-row">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`details-seat-pill ${seatCount === n ? 'active' : ''}`}
+                      onClick={() => setSeatCount(n)}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Step 4: Available Theaters */}
+              <section className="details-step-section">
+                <div className="details-showtimes-head">
+                  <div>
+                    <h3>
+                      Available Theaters ({matchingTheatersForSlot.length})
+                    </h3>
+                    <small>
+                      Showing cinemas in {city} for {activeDate.label} •{' '}
+                      {selectedTime
+                        ? `around ${selectedTime}`
+                        : TIME_WINDOWS.find((w) => w.id === selectedWindow)?.label || 'All Shows'}{' '}
+                      with {seatCount}+ seats
+                    </small>
+                  </div>
+                </div>
+
+                {matchingTheatersForSlot.length === 0 ? (
+                  <div className="details-locked-prompt">
+                    No theaters have {seatCount} seats available for this slot. Try choosing All Shows or fewer seats.
+                  </div>
+                ) : (
+                  <div className="details-theaters-list">
+                    {matchingTheatersForSlot.map((item) => (
+                      <div key={item.key} className="details-theater-cta-card">
+                        <div className="details-theater-meta">
+                          <div className="details-theater-title-row">
+                            <strong>{item.theaterName}</strong>
+                            <span className="details-format-badge">{item.formatName}</span>
+                            {selectedTime && (
+                              <span
+                                className={`details-match-badge ${item.isExactMatch ? 'exact' : 'nearby'}`}
                               >
-                                <span className="bms-time-val">{t}</span>
-                                <span className="bms-time-sub">
-                                  <Armchair size={10} /> 3D • {formatINR(minPrice)}+
-                                </span>
+                                {item.isExactMatch ? 'Exact Time' : 'Nearby Slot'}
+                              </span>
+                            )}
+                          </div>
+                          <span>
+                            <MapPin size={12} /> {item.address}
+                          </span>
+                          <div className="details-theater-times-row">
+                            {item.slotTimes.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                className={`details-card-time-btn ${item.chosenTime === t ? 'active' : ''}`}
+                                onClick={() =>
+                                  setCardTimeOverrides((prev) => ({
+                                    ...prev,
+                                    [item.key]: t,
+                                  }))
+                                }
+                              >
+                                {t}
                               </button>
                             ))}
                           </div>
+                          <small className="details-avail-meta">
+                            <Armchair size={12} /> {item.availableSeatsCount} seats left • from {formatINR(item.minPrice)}
+                          </small>
                         </div>
-                      );
-                    })}
+
+                        <button
+                          type="button"
+                          className="details-select-theater-btn"
+                          onClick={() => handleSelectTheater(item)}
+                        >
+                          <span>
+                            Select {seatCount} {seatCount === 1 ? 'Seat' : 'Seats'} • {item.chosenTime}
+                          </span>
+                          <ArrowRight size={15} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                </div>
-              ))}
+                )}
+              </section>
             </div>
           )}
         </div>
