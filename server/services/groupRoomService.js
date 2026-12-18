@@ -730,7 +730,7 @@ export function createGroupRoomService({ db, repo, onRoomChanged, onSeatsChanged
         showKey: room.showtime_id,
         seatIds: allSeatIds,
         sessionId: `room:${room.room_code}`,
-        userEmail: `group:${room.room_code}@cinesight.local`,
+        userEmail: `group-${room.room_code.toLowerCase()}@cinesight.local`,
         durationMs: GROUP_LOCK_DURATION_MS,
       });
 
